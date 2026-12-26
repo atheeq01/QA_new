@@ -1,0 +1,67 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ERP QA</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Source+Serif+4:wght@600&display=swap">
+<style>
+:root{--bg:#faf9f5;--card:#fff;--ink:#141413;--side:#f0eee6;--line:#d9d7cd;--acc:#a8502f;--on:#fff}
+[data-theme=dark]{--bg:#262624;--card:#30302e;--ink:#faf9f5;--side:#1f1e1d;--line:#4a4945;--acc:#e08a68;--on:#1f1e1d}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;display:flex;flex-wrap:wrap;min-height:100vh}main{flex:999 1 560px;max-width:760px;margin:auto;padding:24px}h1{font-family:'Source Serif 4',Georgia,serif}nav{flex:1 0 200px;max-width:240px;align-self:stretch;background:var(--side);padding:20px 12px;display:flex;flex-direction:column;gap:6px}nav a{color:var(--ink);text-decoration:none;padding:8px 12px;border-radius:8px}nav a:hover{background:var(--card)}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+button,select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 14px}
+button.go{background:var(--acc);color:var(--on)}input:not([type]){font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;width:100%;box-sizing:border-box;margin:6px 0}img{max-width:100%}select,textarea{width:100%;box-sizing:border-box;margin:8px 0}pre{white-space:pre-wrap}
+</style>
+<nav><strong>ERP QA</strong><a href="#uploads">Documents</a><a href="#app">App to test</a><a href="#story">Story</a><a href="#cases">Test cases and results</a><button id="theme">Light / dark</button><small>Use a test database only</small></nav>
+<main><h1>ERP QA</h1><div id="uploads"></div>
+<section id="app"><b>App to test</b><input id="target" placeholder="http://localhost:3000  or  window:ERP  or  cdp:http://127.0.0.1:9222"><button id="scan">Check screen</button><pre id="controls"></pre>
+<input id="repo" placeholder="Code folder for Git changes (optional)"><input id="base" value="HEAD~1" aria-label="Compare from"><pre id="changed"></pre></section>
+<section><b>User story</b><select id="story"></select><pre id="text"></pre><button class="go" id="draft">Draft test cases</button> <span id="msg" role="status"></span></section>
+<section id="doubt" hidden><b>I have doubts</b><ul id="qs"></ul><textarea id="answers" rows="3" placeholder="Answer here, one rule per line"></textarea><button id="again">Draft again</button></section>
+<div id="cases"></div><button class="go" id="csv" hidden>Export approved cases (CSV)</button></main>
+<script>
+const $=id=>document.getElementById(id), el=(t,x,p)=>{const e=document.createElement(t);e.textContent=x??'';p?.append(e);return e};
+let state, cases=[], controls=[];
+$('scan').onclick=async()=>{$('controls').textContent='Reading…';try{controls=(await api('/api/scan',JSON.stringify({target:$('target').value}))).controls;$('controls').textContent=controls.map(c=>`${c.target}  ${c.type}  ${c.name}${c.enabled?'':'  (disabled)'}`).join('\n')||'No controls found'}catch(e){controls=[];$('controls').textContent=e.message}};
+$('target').oninput=()=>{controls=[];$('controls').textContent=''};
+const root=document.documentElement;
+root.dataset.theme=localStorage.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+$('theme').onclick=()=>localStorage.theme=root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';
+async function api(path,body){const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'X-QA':'1'},body});const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+async function load(){
+ state=await api('/api/state');$('uploads').textContent='';
+ for(const [kind,label] of [['instructions','Instructions'],['ba_report','BA report'],['stories','User stories']]){
+  const s=el('section','',$('uploads'));el('b',label+' ',s);const f=el('input','',s);f.type='file';f.accept='.txt,.md,.docx,.pdf';
+  f.onchange=async()=>{try{await api(`/api/upload?kind=${kind}&name=${encodeURIComponent(f.files[0].name)}`,f.files[0]);await load();$('msg').textContent='Uploaded'}catch(e){alert(e.message)}};
+  for(const d of state.docs.filter(d=>d[1]===kind)){const row=el('div',d[2]+' ('+d[3]+' characters) ',s);el('button','Remove',row).onclick=async()=>{await api('/api/delete',JSON.stringify({id:d[0]}));load()}}
+ }
+ $('story').textContent='';for(const s of state.stories)el('option',s.text.split('\n')[0],$('story')).value=s.id;
+ $('msg').textContent=state.model?'Local model: '+state.model:'No local model: basic drafts only';show();
+}
+function show(){$('text').textContent=state.stories.find(s=>s.id===$('story').value)?.text||'Upload a user story file first.';$('cases').textContent='';$('qs').textContent='';$('answers').value='';$('doubt').hidden=$('csv').hidden=true}
+$('story').onchange=show;
+$('draft').onclick=$('again').onclick=async()=>{
+ const story=$('story').value;if(!story)return;$('msg').textContent='Working…';$('draft').disabled=$('again').disabled=true;
+ try{const r=await api('/api/draft',JSON.stringify({story,answers:$('answers').value,controls,repo:$('repo').value,base:$('base').value}));cases=r.cases;$('changed').textContent=r.changed;$('msg').textContent=r.source;
+  $('qs').textContent='';r.questions.forEach(q=>el('li',q,$('qs')));$('doubt').hidden=!r.questions.length&&!$('answers').value;$('cases').textContent='';
+  cases.forEach((c,i)=>{c.id='TC-'+String(i+1).padStart(2,'0');const s=el('section','',$('cases')),l=el('label','',s);c.box=el('input','',l);c.box.type='checkbox';el('b',` ${c.id} ${c.title}`,l);el('div',`${c.type||''} · ${c.priority||''}`,s);el('div','Expected: '+c.expected,s);runBox(c,s)});
+  $('csv').hidden=!cases.length;
+ }catch(e){$('msg').textContent=e.message}
+ $('draft').disabled=$('again').disabled=false;
+};
+function runBox(c,s){
+ const t=el('textarea','',s);t.rows=6;t.setAttribute('aria-label','Steps and checks');
+ t.value=JSON.stringify({steps:c.steps?.length?c.steps:[{action:'click',target:'',value:''}],checks:c.checks?.length?c.checks:[{target:'',contains:''}]},null,1);
+ const b=el('button','Approve and run',s), out=el('div','',s);
+ t.oninput=()=>{c.result=null;out.textContent=''};
+ b.onclick=async()=>{b.disabled=true;out.textContent='Running…';
+  try{const plan=JSON.parse(t.value);const r=c.result=await api('/api/run',JSON.stringify({target:$('target').value,case:plan}));c.steps=plan.steps;
+   out.textContent='';el('b',r.status,out);el('div',r.message,out);el('pre',r.log.join('\n'),out);
+   if(r.screenshot){const i=el('img','',out);i.src='/evidence/'+r.screenshot;i.alt='Screen after the test'}c.box.checked=true}
+  catch(e){out.textContent=e.message}
+  b.disabled=false};
+}
+$('csv').onclick=()=>{
+ const ok=cases.filter(c=>c.box.checked);if(!ok.length)return alert('Tick the cases you approve');
+ const q=v=>{v=String(v??'');if(/^[=+\-@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'};
+ const rows=[['ID','Title','Type','Priority','Steps','Expected','Actual','Status'],...ok.map(c=>[c.id,c.title,c.type,c.priority,JSON.stringify(c.steps||[]),c.expected,c.result?.message,c.result?.status||'Not run'])];
+ const a=el('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv'}));a.download='test_cases.csv';a.click();
+};
+load();
+</script></html>

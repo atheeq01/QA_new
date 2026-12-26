@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ERP QA</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Source+Serif+4:wght@600&display=swap" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <nav>
+      <strong class="brand">ERP QA</strong>
+      <button type="button" class="nav-btn on" data-view="chat">Chat</button>
+      <button type="button" class="nav-btn" data-view="new-run">New run</button>
+      <button type="button" class="nav-btn" data-view="review">Review cases</button>
+      <button type="button" class="nav-btn" data-view="results">Results</button>
+      <label class="tg-label"><input type="checkbox" id="dark-toggle" class="tg" /> Dark mode</label>
+      <span class="mute nav-note">Test database only</span>
+    </nav>
+
+    <main>
+      <div class="col">
+        <div id="banner" class="card banner" style="display:none;"></div>
+
+        <!-- View 1: QA chat (Chat.html) -->
+        <section id="view-chat" class="view col active">
+          <h1>QA chat</h1>
+          <div id="chat-thread" class="col"></div>
+          <div id="chat-actions" class="btns"></div>
+          <div class="card">
+            <label class="f" for="chat-input">Message
+              <textarea id="chat-input" rows="2" placeholder="Answer, or type check screen"></textarea>
+            </label>
+            <div class="btns" style="justify-content:flex-end;margin-top:10px">
+              <button type="button" id="chat-send" class="go">Send</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 2: Start a new run (NewRun.html) -->
+        <section id="view-new-run" class="view col">
+          <h1>Start a new run</h1>
+          <form id="new-run-form" class="card col">
+            <label class="f" for="run-app">App to test
+              <select id="run-app">
+                <option value="wpf">WPF ERP</option>
+                <option value="web">Web App</option>
+                <option value="tauri">Tauri Chatbot</option>
+              </select>
+            </label>
+            <label class="f" for="run-engine">Runner engine
+              <select id="run-engine">
+                <option value="auto">Auto</option>
+                <option value="flaui">FlaUI (WPF)</option>
+                <option value="playwright">Playwright</option>
+                <option value="selenium">Selenium</option>
+              </select>
+            </label>
+            <label class="f" for="run-provider">AI provider
+              <select id="run-provider">
+                <option value="auto">Auto (Gemini / Claude)</option>
+                <option value="gemini">Gemini API</option>
+                <option value="claude">Claude API</option>
+                <option value="offline">Offline</option>
+              </select>
+            </label>
+            <label class="f" for="run-req">Requirement file
+              <input id="run-req" value="requirements/customer.md" />
+            </label>
+            <label class="f" for="run-diff">Compare changes
+              <input id="run-diff" value="HEAD~1 to HEAD" />
+            </label>
+            <label class="f" for="run-db">Test database
+              <input id="run-db" value="ERP_Test" />
+            </label>
+            <label class="f" for="run-target">Target URL or app path
+              <input id="run-target" placeholder="Optional for demo mode" />
+            </label>
+            <div class="btns">
+              <button type="submit" class="go">Draft test cases</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- View 3: Review test cases (Review.html) -->
+        <section id="view-review" class="view col">
+          <h1 id="review-heading">Review test cases</h1>
+          <div id="review-list" class="card"></div>
+          <div id="review-detail" class="card"></div>
+          <div id="review-edit-box" class="card col" style="display:none;">
+            <label class="f" for="edit-title">Title
+              <input id="edit-title" />
+            </label>
+            <label class="f" for="edit-expected">Expected
+              <input id="edit-expected" />
+            </label>
+            <div class="btns">
+              <button type="button" id="edit-save" class="go">Save edit</button>
+              <button type="button" id="edit-cancel">Cancel</button>
+            </div>
+          </div>
+          <div id="review-actions" class="btns"></div>
+        </section>
+
+        <!-- View 4: Results (Results.html) -->
+        <section id="view-results" class="view col">
+          <h1>Results</h1>
+          <div id="results-subtitle" class="mute"></div>
+          <div id="results-summary" class="card"></div>
+          <div id="results-cards" class="col"></div>
+          <div id="results-footer" class="btns"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
