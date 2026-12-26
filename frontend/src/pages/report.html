@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>QA execution report</title><style>
+{styles}
+</style></head><body>
+<header><h1>QA execution report</h1><p>{target}</p>
+<p>{platform} · {runtime}{attempt_label}</p></header>
+<div class="metrics">{metrics}</div>
+<section><h2>Release assessment</h2><p><strong>{recommendations}</strong></p>
+<p>{covered} of {requirements} {scope_label}.</p>
+<p>Unverified {gap_label}: {gaps}</p>
+<p>Replay used no model calls. Estimated design cost USD {cost:.6f}</p></section>
+<section><h2>Case results</h2><div class="table-wrap"><table>
+<thead><tr><th scope="col">{scope_heading}</th><th scope="col">Case</th><th scope="col">{test_heading}</th>
+<th scope="col">Result</th><th scope="col">Evidence</th></tr></thead>
+<tbody>{rows}</tbody></table></div></section>
+<section><h2>Run artifacts</h2><p>{summary_links}</p></section>
+</body></html>

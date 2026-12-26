@@ -1,0 +1,8 @@
+[
+  {
+    "id": "GOOD",
+    "command": "commands::greet",
+    "args": ["Maya"],
+    "expected": "Hello Maya"
+  }
+]

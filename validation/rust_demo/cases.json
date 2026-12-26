@@ -1,0 +1,20 @@
+[
+  {
+    "id": "greeting",
+    "command": "commands::greet",
+    "args": ["Maya"],
+    "expected": "Hello, Maya!"
+  },
+  {
+    "id": "addition",
+    "command": "commands::add",
+    "args": [7, 5],
+    "expected": 12
+  },
+  {
+    "id": "inversion",
+    "command": "commands::invert",
+    "args": [true],
+    "expected": false
+  }
+]

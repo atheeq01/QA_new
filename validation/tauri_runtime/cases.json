@@ -1,0 +1,36 @@
+[
+  {
+    "id": "GOOD",
+    "command": "commands::greet",
+    "args": [
+      "Maya"
+    ],
+    "expected": "Hello Maya"
+  },
+  {
+    "id": "unknown_command",
+    "command": "rejects_unknown",
+    "args": [],
+    "expected": true
+  },
+  {
+    "id": "missing_argument",
+    "command": "rejects_bad_payload",
+    "args": [],
+    "expected": true
+  },
+  {
+    "id": "wrong_type",
+    "command": "rejects_wrong_type",
+    "args": [],
+    "expected": true
+  },
+  {
+    "id": "event_roundtrip",
+    "command": "event_payload",
+    "args": [
+      "Hello Maya"
+    ],
+    "expected": "Hello Maya"
+  }
+]

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>QA Agent · Project overview</title><style>{styles}</style></head>
+<body>
+<header><div class="wrap top"><strong><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#4ddabb"/><path d="M8 16l6 6 10-12" fill="none" stroke="#122438" stroke-width="3.5" stroke-linecap="round"/></svg>QA Agent</strong><span>Local workspace</span></div></header>
+<main class="wrap">
+<nav aria-label="Dashboard views"><button data-view="runs">Run history</button><button data-view="source">Tauri source</button><button data-view="git">Git impact</button></nav>
+<h1 id="title"></h1><p id="intro"></p>
+<div id="stats"></div>
+<section>
+<div class="toolbar"><h2 id="count" aria-live="polite"></h2><input type="search" placeholder="Search" aria-label="Search records"><select aria-label="Filter records"></select></div>
+<div id="table"></div>
+</section>
+<footer id="note"></footer>
+</main>
+<script type="application/json" id="data">{payload}</script>
+<script>{js}</script></body></html>

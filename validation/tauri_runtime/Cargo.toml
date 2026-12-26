@@ -1,0 +1,15 @@
+[package]
+name = "qa_tauri_runtime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+tauri = {version = "=2.13.1", default-features = false, features = ["test"]}
+serde_json = "=1.0.157"
+
+[package.metadata.qa]
+runtime = "tauri-mock-runtime"

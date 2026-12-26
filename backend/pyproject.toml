@@ -1,0 +1,26 @@
+[project]
+name = "qa-agent"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "langgraph==1.2.5",
+    "langgraph-checkpoint-sqlite==3.2.0",
+    "playwright==1.61.0",
+    "mcp==1.27.0",
+    "pytest>=9,<10",
+    "langgraph-checkpoint==4.4.1",
+    "langchain-core==1.4.7",
+    "langchain-google-genai==4.2.5",
+    "pydantic>=2.13.3,<3",
+]
+
+[project.optional-dependencies]
+test = ["ruff>=0.16,<1"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+exclude = ["app.tests*"]

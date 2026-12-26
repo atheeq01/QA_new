@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1"><title>Orchard Supply QA benchmark</title>
+    <style>
+{styles}
+</style><header><small>ORCHARD SUPPLY / SYNTHETIC BENCHMARK</small>
+    <h1>4 of 4 planted defects detected</h1>
+    The same 10 checks passed on the clean build. Six controls also passed on the buggy build.</header>
+    <nav><a href="clean/report.html">Clean build report</a><a href="buggy/report.html">Buggy build report</a></nav>
+    <p>Open any observed value to view its screenshot.</p>
+    <div><table><thead><tr><th>Check</th><th>Clean build</th><th>Buggy build</th><th>Outcome</th></tr></thead>
+    <tbody>{rows}</tbody></table></div>
+    <footer>Isolated browser test with synthetic examples and a simulated review decision. Both builds ran the same generated pytest script. No model calls. The results apply only to this demo.</footer></html>

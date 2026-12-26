@@ -1,0 +1,33 @@
+{
+  "repo": "validation/demo_app/public",
+  "target": "http://127.0.0.1:8765/",
+  "instructions": "Explore the synthetic storefront and check each stated requirement using only the supplied synthetic values.",
+  "role": "shopper",
+  "non_destructive_buttons": ["Sign in", "Create account", "Add Amber tea to cart", "Search collection"],
+  "classification": "public",
+  "client_project": false,
+  "criteria": {
+    "LOGIN_REJECTS_BAD_PASSWORD": "Reject an incorrect password for a known account.",
+    "REGISTRATION_REQUIRES_FIELDS": "Keep registration incomplete when any required field is empty.",
+    "CART_TOTAL_MATCHES_QUANTITY": "After a quantity change, total equals unit price multiplied by quantity.",
+    "SEARCH_RETURNS_ALL_MATCHES": "A search returns all seeded records matching the query.",
+    "LOGIN_VALID_CREDENTIALS": "Allow a known account to sign in with its correct password.",
+    "LOGIN_UNKNOWN_ACCOUNT": "Reject credentials for an unknown account.",
+    "REGISTRATION_COMPLETE": "Complete registration when all required fields are supplied.",
+    "CART_SINGLE_QUANTITY": "For quantity one, total equals the item's unit price.",
+    "SEARCH_NO_MATCH": "A query with no matching records reports no matches.",
+    "SEARCH_SINGLE_MATCH": "A query matching one record returns that record."
+  },
+  "scenarios": [
+    {"id":"LOGIN_REJECTS_BAD_PASSWORD","requirement":"LOGIN_REJECTS_BAD_PASSWORD","data":{"Sign-in email":"maya@example.test","Sign-in password":"wrong-password"},"button":"Sign in","expected":"Email or password is incorrect."},
+    {"id":"REGISTRATION_REQUIRES_FIELDS","requirement":"REGISTRATION_REQUIRES_FIELDS","data":{"Registration name":"","Registration email":"maya2@example.test","Registration password":"safe-pass"},"button":"Create account","expected":"Please complete all required fields."},
+    {"id":"CART_TOTAL_MATCHES_QUANTITY","requirement":"CART_TOTAL_MATCHES_QUANTITY","data":{"Quantity for Amber tea":"3"},"button":"Add Amber tea to cart","expected":"Amber tea × 3 — $24.00"},
+    {"id":"SEARCH_RETURNS_ALL_MATCHES","requirement":"SEARCH_RETURNS_ALL_MATCHES","data":{"Search the collection":"a"},"button":"Search collection","expected":"Results: Amber tea, Canvas tote, Desk lamp"},
+    {"id":"LOGIN_VALID_CREDENTIALS","requirement":"LOGIN_VALID_CREDENTIALS","data":{"Sign-in email":"maya@example.test","Sign-in password":"correct-horse-7"},"button":"Sign in","expected":"Signed in"},
+    {"id":"LOGIN_UNKNOWN_ACCOUNT","requirement":"LOGIN_UNKNOWN_ACCOUNT","data":{"Sign-in email":"nobody@example.test","Sign-in password":"wrong-password"},"button":"Sign in","expected":"Email or password is incorrect."},
+    {"id":"REGISTRATION_COMPLETE","requirement":"REGISTRATION_COMPLETE","data":{"Registration name":"Maya","Registration email":"maya2@example.test","Registration password":"safe-pass"},"button":"Create account","expected":"Registration complete"},
+    {"id":"CART_SINGLE_QUANTITY","requirement":"CART_SINGLE_QUANTITY","data":{"Quantity for Amber tea":"1"},"button":"Add Amber tea to cart","expected":"Amber tea × 1 — $8.00"},
+    {"id":"SEARCH_NO_MATCH","requirement":"SEARCH_NO_MATCH","data":{"Search the collection":"nonexistent"},"button":"Search collection","expected":"Results: No matches"},
+    {"id":"SEARCH_SINGLE_MATCH","requirement":"SEARCH_SINGLE_MATCH","data":{"Search the collection":"ember"},"button":"Search collection","expected":"Results: Ember mug"}
+  ]
+}

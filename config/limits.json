@@ -1,0 +1,11 @@
+{
+  "exploration_actions": 50,
+  "revisions": 3,
+  "clarifications": 5,
+  "investigations_per_failure": 2,
+  "model_calls": 30,
+  "graph_steps": 100,
+  "tokens": 100000,
+  "active_seconds": 1200,
+  "cost_microusd": 2000000
+}
