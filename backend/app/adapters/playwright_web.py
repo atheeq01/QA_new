@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -25,6 +26,18 @@ from .wpf import DEFAULT_CUSTOMER_CONTROLS, _write_placeholder_png
 def _short_url(url: str) -> str:
     """Strip query strings which may contain tokens or personal data."""
     return str(url).split("?", 1)[0]
+
+
+def _wait_for_text(page: Any, selector: str, expected: str, seconds: float = 5.0) -> str:
+    """Poll until the element shows the expected text, so slow saves are not reported as failures."""
+    deadline = time.monotonic() + seconds
+    while True:
+        loc = page.locator(selector).first
+        visible = loc.is_visible() if hasattr(loc, "is_visible") else True
+        actual = str(loc.inner_text(timeout=int(seconds * 1000))).strip() if visible else ""
+        if expected.lower() in actual.lower() or time.monotonic() >= deadline:
+            return actual
+        time.sleep(0.1)
 
 
 class PlaywrightWebAdapter:
@@ -202,21 +215,16 @@ class PlaywrightWebAdapter:
                         {"action": step.action, "target": step.target, "status": "ok", "timestamp": ts}
                     )
 
-                if hasattr(page, "screenshot"):
-                    page.screenshot(path=str(screenshot_path), full_page=True)
-
                 mismatches: list[str] = []
                 observed_parts: list[str] = []
                 for check in case.checks:
                     if check.type == "visible_text":
-                        loc = page.locator(check.target).first
-                        visible = loc.is_visible() if hasattr(loc, "is_visible") else True
-                        actual = str(loc.inner_text(timeout=timeout_ms)).strip() if visible else ""
+                        actual = _wait_for_text(page, check.target, check.equals.strip())
                         observed_parts.append(f"{check.target}={actual}")
                         if check.equals.strip() not in actual:
                             mismatches.append(f"Expected '{check.equals}', observed '{actual}'.")
                     elif check.type == "record_in_list":
-                        actual = str(page.locator(check.target).first.inner_text(timeout=timeout_ms))
+                        actual = _wait_for_text(page, check.target, check.equals)
                         found = check.equals.lower() in actual.lower()
                         observed_parts.append(f"{check.target} contains '{check.equals}'={found}")
                         if not found:
@@ -226,6 +234,9 @@ class PlaywrightWebAdapter:
                         observed_parts.append(f"page={title}")
                         if check.equals.lower() not in title.lower():
                             mismatches.append(f"Expected page '{check.equals}', observed '{title}'.")
+
+                if hasattr(page, "screenshot"):
+                    page.screenshot(path=str(screenshot_path), full_page=True)
 
                 status = "PASS" if not mismatches else "FAIL"
                 status_label = "Pass" if status == "PASS" else ("Fail: API error" if api_calls else "Fail: wrong result")

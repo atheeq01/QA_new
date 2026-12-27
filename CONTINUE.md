@@ -1,6 +1,18 @@
 # QA agent handoff
 
-The user authorized implementation using Luna and Sol. [README.md](README.md) covers installation, approval, evidence and replay. [Plan v2](docs/PLAN.md) describes the intended milestones. No Git repository was initialized.
+The user authorized implementation using Luna and Sol. [README.md](README.md) covers installation, approval, evidence and replay. [Plan v2](docs/PLAN.md) describes the original CLI milestones. The active Git checkout is `QA_` on `main`.
+
+## ERP real-run patches
+
+Applied `qa-new-real-runs.patch` followed by `qa-new-improvements.patch` with `git apply` from a clean checkout. The demo source is in [validation/demo_erp/app.py](validation/demo_erp/app.py). The demo ERP and patched QA UI responded on loopback ports 8770 and 8000. Installed `./backend[test]` and Playwright Chromium. `python -m pytest -ra` reported 106 passed and one skipped. The skip was the opt-in Tauri MockRuntime dispatch test. `git diff --check` and `pip check` passed.
+
+An isolated offline run found six controls and drafted six customer cases. Simulated approvals were limited to disposable demo fixtures. The clean run passed all six cases. The buggy run passed five and failed `TC-04` because the duplicate phone was accepted. Both runs generated HTML reports. The demo exercises browser reload with in-memory records. Verify persistence across an application process restart against an actual test database.
+
+## Live ERP review and local acceptance
+
+Live case approval now requires explicit test-database confirmation and a digest that covers the cases, target, adapter settings, database label and log paths. Execute rejects changes to the reviewed live scope, and pre-change live approvals need a fresh review. This records the user's confirmation of the target configuration. The ERP still controls its own database connection.
+
+`QA_TEST_TAURI_RUNTIME=1 python -m pytest -ra` passed all 108 tests on Linux, including the bundled Tauri MockRuntime dispatcher. A disposable mobile Chromium session confirmed the live Review control before approving, ran six clean demo cases and generated an HTML report. A disposable Document Hub session extracted and listed a story from a text PDF and rejected a malformed PDF. The PDF smoke used `pypdf` from a temporary install. JavaScript syntax, scoped Ruff and Git whitespace checks passed.
 
 ## Project organization
 
@@ -45,4 +57,6 @@ A separate [Rust demo](validation/rust_ipc_demo) compiled with checksummed crate
 
 ## Next action
 
-Verify the real Tauri frontend on a Windows test host after its path, test URL, authorized journey and IPC contracts are available. This workspace had no identified Tauri target. Browser mocks do not verify native Rust, Windows or CDP. Live Gemini remains unverified. Keep the review gate, and avoid real credentials in local evidence. Selenium, compiler-backed analysis, production WebView2 testing and WPF remain deferred.
+Run the first approved WPF Customer case on Windows with a test ERP executable, the FlaUI runner and a confirmed test database. Verify the real screen inventory, save and reopen, screenshot, redacted logs and defect detection. The [ERP roadmap](docs/ERP%20QA%20agent%202-day%20roadmap%2C%20architecture%20and%20prompts.md) and [QA Hub sprint plan](docs/qa_hub/docs/SPRINTS.md) describe that acceptance work. The QA Hub sprint plan is for the bundled prototype.
+
+Real Tauri/WebView2 validation still needs a Windows test build, a CDP endpoint and agreed IPC contracts. Live Gemini and Claude remain unverified. PDF extraction requires the optional `pypdf` dependency. The integrated UI includes Selenium and has automated local coverage.

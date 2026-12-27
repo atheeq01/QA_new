@@ -10,7 +10,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from ..ai.chat import ErpQaService
 
@@ -32,7 +32,7 @@ class DraftRunBody(BaseModel):
     compare_changes: str = "HEAD~1 to HEAD"
     test_db: str = "ERP_Test"
     log_paths: list[str] = Field(default_factory=list)
-    build_mode: Literal["clean", "buggy", "live"] = "buggy"
+    build_mode: Literal["clean", "buggy", "live"] = "live"
 
 
 class UploadDocBody(BaseModel):
@@ -44,6 +44,7 @@ class UploadDocBody(BaseModel):
 class ApproveBody(BaseModel):
     session_id: str = "default"
     digest: str = Field(min_length=1)
+    confirm_test_database: StrictBool = False
 
 
 class EditCaseBody(BaseModel):
@@ -57,7 +58,7 @@ class RejectCaseBody(BaseModel):
 
 class ExecuteRunBody(BaseModel):
     session_id: str = "default"
-    build_mode: Literal["clean", "buggy", "live"] = "buggy"
+    build_mode: Literal["clean", "buggy", "live"] | None = None
     engine: Literal["auto", "flaui", "playwright", "selenium"] | None = None
     target_url: str | None = None
     test_db: str | None = None
@@ -155,7 +156,9 @@ def create_app(service: ErpQaService | None = None) -> FastAPI:
     @app.post("/api/cases/approve")
     def post_approve(body: ApproveBody) -> dict:
         try:
-            return svc.approve_cases(body.session_id, body.digest)
+            return svc.approve_cases(
+                body.session_id, body.digest, confirm_test_database=body.confirm_test_database
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -1,7 +1,10 @@
 """Tests for SQLite-persisted QA chat flow and FastAPI local web UI."""
 
+from unittest.mock import Mock
+
 from fastapi.testclient import TestClient
 
+from backend.app.adapters.wpf import WpfAdapter
 from backend.app.ai.chat import ErpQaService
 from backend.app.ui.server import create_app
 
@@ -58,6 +61,7 @@ def test_edit_invalidates_approval_and_full_flow(tmp_path):
     approved = client.post("/api/cases/approve", json={"session_id": "s2", "digest": digest})
     assert approved.status_code == 200
     assert approved.json()["is_approved"] is True
+    assert client.post("/api/runs/execute", json={"session_id": "s2", "build_mode": "live"}).status_code == 403
 
     # Edit invalidates approval
     edited = client.post(
@@ -92,3 +96,49 @@ def test_edit_invalidates_approval_and_full_flow(tmp_path):
     report = client.get("/api/reports/s2/report.html")
     assert report.status_code == 200
     assert "Bug Reports" in report.text
+
+
+def test_live_approval_requires_confirmation_and_binds_run_scope(tmp_path):
+    adapter = Mock(wraps=WpfAdapter(simulated_mode="clean"))
+    service = ErpQaService(
+        db_path=tmp_path / "erp_qa.sqlite",
+        reports_dir=tmp_path / "reports",
+        wpf_adapter=adapter,
+    )
+    client = TestClient(create_app(service))
+    scope = {
+        "session_id": "live-review",
+        "app": "wpf",
+        "ai_provider": "offline",
+        "target_url": "test-erp.exe",
+        "test_db": "ERP_Test",
+        "build_mode": "live",
+    }
+    draft = client.post("/api/runs/draft", json=scope)
+    assert draft.status_code == 200
+    approval = {"session_id": scope["session_id"], "digest": draft.json()["current_digest"]}
+    assert client.post("/api/cases/approve", json=approval).status_code == 400
+    assert client.post("/api/runs/execute", json={"session_id": scope["session_id"]}).status_code == 403
+
+    other_target = client.post("/api/runs/draft", json={**scope, "target_url": "other-erp.exe"})
+    assert other_target.status_code == 200
+    assert other_target.json()["current_digest"] != approval["digest"]
+    approval["confirm_test_database"] = True
+    assert client.post("/api/cases/approve", json=approval).status_code == 400
+    approval["digest"] = other_target.json()["current_digest"]
+    assert client.post("/api/cases/approve", json=approval).json()["is_approved"] is True
+
+    for override in (
+        {"target_url": "test-erp.exe"},
+        {"test_db": "Other_Test"},
+        {"engine": "selenium"},
+        {"log_paths": ["other.log"]},
+        {"build_mode": "clean"},
+    ):
+        result = client.post("/api/runs/execute", json={"session_id": scope["session_id"], **override})
+        assert result.status_code == 403
+    adapter.run_case.assert_not_called()
+
+    executed = client.post("/api/runs/execute", json={"session_id": scope["session_id"]})
+    assert executed.status_code == 200
+    assert adapter.run_case.call_count == 6

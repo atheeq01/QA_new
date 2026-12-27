@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -63,6 +65,22 @@ class ChatState(TypedDict, total=False):
     approved_digest: str
     results: list[dict]
     report_path: str
+
+
+def _review_digest(state: ChatState, cases: list[TestCase]) -> str:
+    case_digest = suite_digest(cases)
+    if state.get("build_mode") != "live":
+        return case_digest
+    scope = {
+        "cases": case_digest,
+        "app": state.get("app", "wpf"),
+        "engine": state.get("engine", "auto"),
+        "target": state.get("target_url", ""),
+        "test_database": state.get("test_db", ""),
+        "log_paths": state.get("log_paths", []),
+        "build_mode": "live",
+    }
+    return hashlib.sha256(json.dumps(scope, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _build_chat_graph(checkpointer: SqliteSaver):
@@ -221,7 +239,7 @@ class ErpQaService:
     def _public_view(self, state: ChatState) -> dict:
         cases = [TestCase.model_validate(c) for c in state.get("cases", [])]
         active_cases = [c for c in cases if c.status != "Rejected"]
-        current_digest = suite_digest(cases) if active_cases else ""
+        current_digest = _review_digest(state, cases) if active_cases else ""
         approved = bool(state.get("approved_digest") and state["approved_digest"] == current_digest)
         report_path = state.get("report_path", "")
         report_url = f"/api/reports/{state['session_id']}/report.html" if report_path else ""
@@ -285,6 +303,15 @@ class ErpQaService:
         build_mode: str = "buggy",
     ) -> dict:
         db = require_test_database(test_db)
+        if build_mode == "live":
+            target_url = target_url.strip()
+            if not target_url and engine not in ("playwright", "selenium"):
+                if app == "tauri":
+                    target_url = "http://127.0.0.1:9222"
+                elif app == "wpf":
+                    target_url = os.getenv("QA_WPF_APP", "").strip()
+            if not target_url:
+                raise ValueError("Set a target before drafting cases for a live run.")
         req_text = self._read_req_text(requirement_file)
         diff = get_git_diff(ROOT, compare_changes)
         adapter = self._adapter_for(app, build_mode, engine=engine, target_url=target_url)
@@ -312,7 +339,7 @@ class ErpQaService:
         messages.append(
             {
                 "role": "agent",
-                "text": f"I read the Customer screen ({app.upper()}).",
+                "text": f"I read the screen ({app.upper()}).",
                 "controls": [c.model_dump() for c in controls],
             }
         )
@@ -373,7 +400,10 @@ class ErpQaService:
 
         if "check screen" in lower:
             app = state.get("app", "wpf")
-            adapter = self._adapter_for(app, state.get("build_mode", "buggy"))
+            engine = state.get("engine", "auto")
+            adapter = self._adapter_for(
+                app, state.get("build_mode", "live"), engine=engine, target_url=state.get("target_url", "")
+            )
             controls = adapter.inspect()
             req_text = state.get("requirement_text") or self._read_req_text(
                 state.get("requirement_file", "requirements/customer.md")
@@ -383,14 +413,16 @@ class ErpQaService:
             draft = draft_cases(
                 req_text,
                 controls,
-                app="tauri" if app == "tauri" else "wpf",
+                app=app,
+                engine=engine,
                 git_diff=state.get("git_diff", ""),
                 answers=state.get("answers", {}),
+                provider=state.get("ai_provider", "auto"),
             )
             messages.append(
                 {
                     "role": "agent",
-                    "text": "I read the Customer screen.",
+                    "text": "I read the screen.",
                     "controls": [c.model_dump() for c in controls],
                 }
             )
@@ -419,15 +451,18 @@ class ErpQaService:
 
         if state.get("questions"):
             answers = dict(state.get("answers", {}))
-            answers["duplicate_phone"] = cleaned
+            question = state["questions"][0]
+            answers["duplicate_phone" if "duplicate" in question.lower() else question] = cleaned
             controls = [ControlInfo.model_validate(c) for c in state.get("controls", [])]
-            app = "tauri" if state.get("app") == "tauri" else "wpf"
+            app = state.get("app", "wpf")
             draft = draft_cases(
                 state.get("requirement_text", ""),
                 controls,
                 app=app,
+                engine=state.get("engine", "auto"),
                 git_diff=state.get("git_diff", ""),
                 answers=answers,
+                provider=state.get("ai_provider", "auto"),
             )
             messages.append(
                 {
@@ -437,7 +472,7 @@ class ErpQaService:
             )
             state.update(
                 answers=answers,
-                questions=[],
+                questions=draft.questions,
                 cases=[c.model_dump() for c in draft.cases],
                 coverage_notes=draft.coverage_notes,
                 approved_digest="",
@@ -452,13 +487,15 @@ class ErpQaService:
             controls = [ControlInfo.model_validate(c) for c in state.get("controls", [])]
             if not controls:
                 controls = self._adapter_for(state.get("app", "wpf"), state.get("build_mode", "buggy")).inspect()
-            app = "tauri" if state.get("app") == "tauri" else "wpf"
+            app = state.get("app", "wpf")
             draft = draft_cases(
                 state.get("requirement_text", ""),
                 controls,
                 app=app,
+                engine=state.get("engine", "auto"),
                 git_diff=state.get("git_diff", ""),
                 answers=state.get("answers", {}),
+                provider=state.get("ai_provider", "auto"),
             )
             messages.append(
                 {
@@ -540,15 +577,22 @@ class ErpQaService:
         self._save(session_id, state)
         return self._public_view(state)
 
-    def approve_cases(self, session_id: str, digest: str) -> dict:
+    def approve_cases(
+        self, session_id: str, digest: str, *, confirm_test_database: bool = False
+    ) -> dict:
         state = self._load(session_id)
         cases = [TestCase.model_validate(c) for c in state.get("cases", [])]
         active = [c for c in cases if c.status != "Rejected"]
         if not active:
             raise ValueError("No active test cases to approve.")
-        expected = suite_digest(cases)
+        expected = _review_digest(state, cases)
         if not digest or digest != expected:
-            raise ValueError("Approval digest does not match the current cases. Review again.")
+            raise ValueError("Approval digest does not match the current review. Review again.")
+        if state.get("build_mode") == "live":
+            if not state.get("target_url"):
+                raise ValueError("Start a new run with a target before approving live cases.")
+            if confirm_test_database is not True:
+                raise ValueError("Confirm that the reviewed target uses the displayed test database.")
         approved_cases = [
             c.model_copy(update={"status": "Approved"}) if c.status != "Rejected" else c
             for c in cases
@@ -563,29 +607,40 @@ class ErpQaService:
         self,
         session_id: str = "default",
         *,
-        build_mode: str = "buggy",
+        build_mode: str | None = None,
         engine: str | None = None,
         target_url: str | None = None,
         test_db: str | None = None,
         log_paths: list[str] | None = None,
     ) -> dict:
         state = self._load(session_id)
-        db = require_test_database(test_db or state.get("test_db", ""))
+        reviewed_mode = state.get("build_mode", "buggy")
+        build_mode = build_mode or reviewed_mode
+        reviewed_db = state.get("test_db", "")
+        db = require_test_database(test_db if test_db is not None else reviewed_db)
         cases = [TestCase.model_validate(c) for c in state.get("cases", [])]
         active = [c for c in cases if c.status != "Rejected"]
         if not active:
             raise ValueError("No approved test cases to run.")
-        current_digest = suite_digest(cases)
+        current_digest = _review_digest(state, cases)
         if not state.get("approved_digest") or state["approved_digest"] != current_digest:
             raise PermissionError("Cases must be explicitly approved before running.")
 
         app = state.get("app", "wpf")
-        eff_engine = engine or state.get("engine", "auto")
-        eff_target = target_url if target_url is not None else state.get("target_url", "")
+        reviewed_engine = state.get("engine", "auto")
+        reviewed_target = state.get("target_url", "")
+        reviewed_logs = state.get("log_paths", [])
+        eff_engine = engine or reviewed_engine
+        eff_target = target_url if target_url is not None else reviewed_target
+        logs = log_paths if log_paths is not None else reviewed_logs
+        if "live" in (build_mode, reviewed_mode) and (
+            build_mode != reviewed_mode or eff_engine != reviewed_engine
+            or eff_target != reviewed_target or db != reviewed_db or logs != reviewed_logs
+        ):
+            raise PermissionError("Live runs must use the reviewed target, engine, database and logs. Start a new review to change them.")
         adapter = self._adapter_for(app, build_mode, engine=eff_engine, target_url=eff_target)
         out_dir = self.reports_dir / session_id
         out_dir.mkdir(parents=True, exist_ok=True)
-        logs = log_paths if log_paths is not None else state.get("log_paths", [])
 
         results: list[CaseResult] = []
         for case in active:

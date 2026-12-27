@@ -1,6 +1,6 @@
 # QA Agent
 
-A Python CLI for reviewing and replaying web form tests. Playwright MCP observes accessible controls, LangGraph pauses for a human decision, and SQLite saves the session. A restricted renderer turns the reviewed cases into Playwright pytest files. Reruns require no model calls.
+A local QA tool with an ERP chat and review UI and a CLI for reviewing and replaying web form tests. The CLI uses Playwright MCP to observe accessible controls, LangGraph to pause for review and SQLite to save the session. A restricted renderer turns the reviewed cases into Playwright pytest files. CLI reruns require no model calls.
 
 ## Project layout
 
@@ -8,7 +8,7 @@ A Python CLI for reviewing and replaying web form tests. Playwright MCP observes
 | --- | --- |
 | [frontend/](frontend/) | Offline report pages, case components, CSS and a small template renderer |
 | [backend/](backend/) | Python CLI, LangGraph workflow, schemas, browser adapters, pytest runner and tests |
-| [docs/](docs/) | [Architecture and milestone plan](docs/PLAN.md) |
+| [docs/](docs/) | [Architecture and milestone plan](docs/PLAN.md), [ERP roadmap](docs/ERP%20QA%20agent%202-day%20roadmap%2C%20architecture%20and%20prompts.md) and [QA Hub prototype](docs/qa_hub/README.md) |
 | [validation/](validation/) | Demo storefront, independent benchmark evaluator and Tauri test harness |
 | [config/](config/) | Demo request and session limits |
 | [scripts/](scripts/) | Cross-platform verification command |
@@ -28,6 +28,22 @@ python -m playwright install chromium
 ```
 
 On Linux, create and activate the environment with `python3.12 -m venv .venv` and `source .venv/bin/activate`, then use the same pip, npm and Playwright commands. Chrome is used for MCP discovery. Chromium or Chrome is used for replay. Keep the checkout in place and run commands from its root.
+
+## Run the ERP demo and review UI
+
+From the repository root, run these commands in separate activated terminals.
+
+```sh
+python validation/demo_erp/app.py
+```
+
+```sh
+python -m backend.app.ui.server
+```
+
+Open the [QA UI](http://127.0.0.1:8000/). Start a new Web run with the Playwright engine, the Offline provider, target `http://127.0.0.1:8770/` and test database label `ERP_Test`. In Review, check the cases and confirm the displayed target and database before approving and executing. A live run uses the target, engine, database label and log paths from that review. Start a new review to change these settings. For the bundled demo, `ERP_Test` identifies the in-memory fixture. Restart the demo between suites for an empty customer list. Add `--buggy` to the demo command to allow duplicate phone numbers for a defect-detection run.
+
+For the Windows WPF flow, build the [FlaUI runner](runners/wpf/README.md), set `QA_WPF_RUNNER` to the runner executable and supply the ERP executable as the run target or in `QA_WPF_APP`. Configure the ERP itself to use a test database before running.
 
 ## Run the local benchmark
 

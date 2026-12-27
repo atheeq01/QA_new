@@ -164,15 +164,31 @@
 
     actionsEl.innerHTML = "";
     const approveBtn = document.createElement("button");
+    const live = state.build_mode === "live";
+    const confirmation = document.createElement("input");
     approveBtn.type = "button";
     approveBtn.className = state.is_approved ? "" : "go";
     approveBtn.textContent = state.is_approved ? `Approved (${activeCount})` : `Approve ${activeCount} cases`;
+    approveBtn.disabled = state.is_approved || activeCount === 0 || live;
+    if (live && !state.is_approved && activeCount > 0) {
+      const label = document.createElement("label");
+      label.className = "card run-confirmation";
+      confirmation.type = "checkbox";
+      confirmation.addEventListener("change", () => {
+        approveBtn.disabled = !confirmation.checked;
+      });
+      const text = document.createElement("span");
+      text.textContent = `I confirm that ${state.target_url} uses the ${state.test_db} test database.`;
+      label.append(confirmation, text);
+      actionsEl.appendChild(label);
+    }
     approveBtn.onclick = async () => {
       try {
         showBanner("");
         state = await api("/api/cases/approve", "POST", {
           session_id: SESSION_ID,
           digest: state.current_digest,
+          confirm_test_database: live && confirmation.checked,
         });
         renderAll();
       } catch (err) {
@@ -208,16 +224,15 @@
     actionsEl.appendChild(rejectBtn);
 
     if (state.is_approved) {
-      const runBuggyBtn = document.createElement("button");
-      runBuggyBtn.type = "button";
-      runBuggyBtn.className = "go";
-      runBuggyBtn.textContent = "Run on buggy demo build";
-      runBuggyBtn.onclick = async () => {
+      const runBtn = document.createElement("button");
+      runBtn.type = "button";
+      runBtn.className = "go";
+      runBtn.textContent = "Run approved cases";
+      runBtn.onclick = async () => {
         try {
           showBanner("");
           state = await api("/api/runs/execute", "POST", {
             session_id: SESSION_ID,
-            build_mode: "buggy",
           });
           renderAll();
           switchView("results");
@@ -225,25 +240,7 @@
           showBanner(err.message);
         }
       };
-      actionsEl.appendChild(runBuggyBtn);
-
-      const runCleanBtn = document.createElement("button");
-      runCleanBtn.type = "button";
-      runCleanBtn.textContent = "Run on clean demo build";
-      runCleanBtn.onclick = async () => {
-        try {
-          showBanner("");
-          state = await api("/api/runs/execute", "POST", {
-            session_id: SESSION_ID,
-            build_mode: "clean",
-          });
-          renderAll();
-          switchView("results");
-        } catch (err) {
-          showBanner(err.message);
-        }
-      };
-      actionsEl.appendChild(runCleanBtn);
+      actionsEl.appendChild(runBtn);
     }
   }
 
@@ -263,7 +260,7 @@
     }
 
     summary.style.display = "block";
-    subtitle.textContent = `Test database: ${state.test_db || "ERP_Test"} · Build: ${state.build_mode || "demo"}`;
+    subtitle.textContent = `Test database: ${state.test_db || "ERP_Test"} · Build: ${state.build_mode || "live"}`;
     summary.innerHTML = results
       .map((r) => {
         const cls = r.status === "PASS" ? "ok" : r.status === "FAIL" ? "bad" : "mute";
@@ -378,7 +375,7 @@
           requirement_file: document.getElementById("run-req").value,
           compare_changes: document.getElementById("run-diff").value,
           test_db: document.getElementById("run-db").value,
-          build_mode: "buggy",
+          build_mode: "live",
         });
         renderAll();
         switchView("review");

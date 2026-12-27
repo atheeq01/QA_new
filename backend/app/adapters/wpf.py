@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 import subprocess
 import zlib
@@ -51,14 +52,18 @@ class WpfAdapter:
         simulated_mode: str | None = None,
         app_target: str = "",
     ) -> None:
-        self.runner_cmd = runner_cmd
+        runner = os.getenv("QA_WPF_RUNNER")
+        self.runner_cmd = runner_cmd or ([runner] if runner else None)
         self.simulated_mode = simulated_mode
         self.app_target = app_target
 
-    def inspect(self, app_target: str = "WPF ERP", timeout: int = 15) -> list[ControlInfo]:
+    def inspect(self, app_target: str | None = None, timeout: int = 15) -> list[ControlInfo]:
         """Read controls without clicking. Returns ControlInfo list."""
-        if self.simulated_mode or not self.runner_cmd:
+        if self.simulated_mode:
             return list(DEFAULT_CUSTOMER_CONTROLS)
+        app_target = app_target or self.app_target or os.getenv("QA_WPF_APP", "")
+        if not self.runner_cmd or not app_target:
+            raise ValueError("Set QA_WPF_RUNNER to the built runner and give the ERP .exe path as the target.")
 
         cmd = [*self.runner_cmd, "--inspect", "--app", app_target, "--timeout", str(timeout * 1000)]
         try:
@@ -124,7 +129,7 @@ class WpfAdapter:
             "--timeout",
             str(timeout * 1000),
         ]
-        target_app = app_target if app_target is not None else self.app_target
+        target_app = app_target or self.app_target or os.getenv("QA_WPF_APP", "")
         if target_app:
             cmd.extend(["--app", target_app])
         try:

@@ -148,6 +148,21 @@ h1 {
   gap: 10px;
 }
 
+.run-confirmation {
+  display: flex;
+  align-items: flex-start;
+  flex-basis: 100%;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.run-confirmation input {
+  width: 16px;
+  min-height: 16px;
+  flex: 0 0 16px;
+  padding: 0;
+}
+
 button,
 .btn-link {
   min-height: 44px;
@@ -169,6 +184,11 @@ button.go {
   background: var(--acc);
   border-color: var(--acc);
   color: var(--on);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 input,
