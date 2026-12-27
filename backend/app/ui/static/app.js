@@ -268,6 +268,7 @@
       })
       .join("");
 
+    const displayedRunId = (state && state.latest_run_id) || "";
     cards.innerHTML = results
       .filter((r) => r.status !== "PASS")
       .map((r) => {
@@ -285,8 +286,11 @@
                 .join("\n")}</pre>`
             : `<p class="mute">No log evidence recorded.</p>`;
 
+        const shotBase = state.latest_run_id
+          ? `/api/reports/${encodeURIComponent(SESSION_ID)}/${encodeURIComponent(state.latest_run_id)}`
+          : `/api/reports/${encodeURIComponent(SESSION_ID)}`;
         const shotHtml = r.screenshot
-          ? `<div class="shot"><img src="/api/reports/${encodeURIComponent(SESSION_ID)}/${encodeURIComponent(
+          ? `<div class="shot"><img src="${shotBase}/${encodeURIComponent(
               r.screenshot
             )}" alt="${esc(r.screenshot_caption)}" /><span class="mute">${esc(r.screenshot_caption)}</span></div>`
           : "";
@@ -307,9 +311,9 @@
               r.possible_cause || "inspect logs and screen state."
             )}</p>
             <div class="btns">
-              <button type="button" class="go triage-btn" data-case="${esc(r.case_id)}" data-decision="app_bug">App bug</button>
-              <button type="button" class="triage-btn" data-case="${esc(r.case_id)}" data-decision="expected_behaviour">Expected behaviour</button>
-              <button type="button" class="triage-btn" data-case="${esc(r.case_id)}" data-decision="wrong_test">Wrong test</button>
+              <button type="button" class="go triage-btn" data-case="${esc(r.case_id)}" data-run="${esc(displayedRunId)}" data-decision="app_bug">App bug</button>
+              <button type="button" class="triage-btn" data-case="${esc(r.case_id)}" data-run="${esc(displayedRunId)}" data-decision="expected_behaviour">Expected behaviour</button>
+              <button type="button" class="triage-btn" data-case="${esc(r.case_id)}" data-run="${esc(displayedRunId)}" data-decision="wrong_test">Wrong test</button>
             </div>
             ${triageLabel}
           </div>
@@ -321,10 +325,14 @@
       btn.addEventListener("click", async () => {
         try {
           showBanner("");
-          state = await api(`/api/results/${encodeURIComponent(btn.dataset.case)}/triage`, "POST", {
+          const payload = {
             session_id: SESSION_ID,
             decision: btn.dataset.decision,
-          });
+          };
+          if (btn.dataset.run) {
+            payload.run_id = btn.dataset.run;
+          }
+          state = await api(`/api/results/${encodeURIComponent(btn.dataset.case)}/triage`, "POST", payload);
           renderAll();
         } catch (err) {
           showBanner(err.message);

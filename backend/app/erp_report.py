@@ -61,12 +61,19 @@ def generate_report(
     app_name = str(run_meta.get("app", "wpf")).upper()
     bugs = build_bug_reports(cases, results, build_label=build_label)
 
+    case_map = {c.id: c for c in cases}
     rows_html = []
     for r in results:
         status_cls = "pass" if r.status == "PASS" else ("fail" if r.status == "FAIL" else "blocked")
         triage = f" · Triage: {r.triage_decision.replace('_', ' ')}" if r.triage_decision else ""
+        case = case_map.get(r.case_id)
+        data_html = ""
+        if case and case.test_data:
+            pairs = ", ".join(f"{k}={v}" for k, v in case.test_data.items() if v != "")
+            if pairs:
+                data_html = f'<div class="muted">Test data: {_esc(pairs)}</div>'
         rows_html.append(
-            f'<div class="row"><span>{_esc(r.requirement)} · {_esc(r.title)}</span>'
+            f'<div class="row"><div><span>{_esc(r.requirement)} · {_esc(r.title)}</span>{data_html}</div>'
             f'<strong class="{status_cls}">{_esc(r.status_label)}{_esc(triage)}</strong></div>'
         )
 

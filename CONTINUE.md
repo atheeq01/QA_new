@@ -1,6 +1,12 @@
 # QA agent handoff
 
-The user authorized implementation using Luna and Sol. [README.md](README.md) covers installation, approval, evidence and replay. [Plan v2](docs/PLAN.md) describes the original CLI milestones. The active Git checkout is `QA_` on `main`.
+The user authorized implementation using Luna and Sol. [README.md](README.md) covers installation, approval, evidence and replay. [Plan v2](docs/PLAN.md) describes the original CLI milestones. The active Git checkout is `QA_` on `fix/erp-execution-reliability`.
+
+## ERP reliability fixes
+
+Negative checks now verify each click before a reload or another action, reject ambiguous lists, and handle visibly empty lists. TC-02 explicitly clears the name on shared pages. Draft validation rejects unknown and mismatched placeholders. WPF requires a ready baseline and an observed loading cycle or changed generation. See [runner requirements](runners/wpf/README.md).
+
+Verified on Linux with `QA_TEST_TAURI_RUNTIME=1 .venv/bin/python -m pytest -ra --tb=short` (156 passed, no skips), scoped Ruff, pip check, JavaScript syntax and Git whitespace checks. A temporary .NET 8.0.428 SDK cross-compiled the Windows runner with zero warnings and errors. All nine checks in `validation/wpf_refresh` passed. The Tauri adapter ran six cases on one Chromium page. No native Windows WPF or WebView2 application was run. Next verify controls, actual process restart and screenshots on a Windows test build.
 
 ## ERP real-run patches
 

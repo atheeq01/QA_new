@@ -4,6 +4,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Capturing;
@@ -117,7 +118,9 @@ public class Program
 
                 if (action == "restart")
                 {
+                    var oldPid = app.ProcessId;
                     app.Close();
+                    WaitForProcessExit(oldPid, timeoutMs);
                     app = AttachOrLaunch(appTarget);
                     window = app.GetMainWindow(automation, TimeSpan.FromMilliseconds(timeoutMs))
                         ?? throw new TimeoutException("Main window not found after restart.");
@@ -135,10 +138,10 @@ public class Program
                 {
                     element.AsButton()?.Invoke();
                 }
-                else if (action == "fill")
+                else if (action is "fill" or "clear")
                 {
                     var textBox = element.AsTextBox() ?? throw new InvalidOperationException($"{target} is not a TextBox");
-                    textBox.Text = value;
+                    textBox.Text = action == "clear" ? string.Empty : value;
                 }
                 else if (action == "select")
                 {
@@ -153,14 +156,9 @@ public class Program
                 stepLogs.Add(new { action, target, value, status = "ok", timestamp = DateTime.UtcNow.ToString("HH:mm:ss") });
             }
 
-            if (!string.IsNullOrWhiteSpace(screenshotPath))
-            {
-                var img = Capture.Element(window);
-                img.ToFile(screenshotPath);
-            }
-
             var mismatches = new List<string>();
             var observed = new List<string>();
+            var checkWait = TimeSpan.FromSeconds(5);
 
             foreach (var check in checks)
             {
@@ -168,33 +166,125 @@ public class Program
                 var target = check.GetProperty("target").GetString() ?? "";
                 var equals = check.GetProperty("equals").GetString() ?? "";
 
-                var element = Retry.WhileNull(
-                    () => window.FindFirstDescendant(cf => cf.ByAutomationId(target)),
-                    TimeSpan.FromMilliseconds(timeoutMs)
-                ).Result ?? throw new TimeoutException($"Check control not found: {target}");
+                if (type == "page_open")
+                {
+                    var deadline = DateTime.UtcNow + checkWait;
+                    var actual = "";
+                    var matched = false;
+                    while (true)
+                    {
+                        actual = window.Title ?? "";
+                        if (!string.IsNullOrWhiteSpace(target) && !string.Equals(target, "MainWindow", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var pageEl = window.FindFirstDescendant(cf => cf.ByAutomationId(target));
+                            if (pageEl != null)
+                                actual = window.Title ?? pageEl.Name ?? "";
+                        }
+                        matched = actual.Contains(equals, StringComparison.OrdinalIgnoreCase);
+                        if (matched || DateTime.UtcNow >= deadline)
+                            break;
+                        Thread.Sleep(100);
+                    }
+                    observed.Add($"page={actual}");
+                    if (!matched)
+                        mismatches.Add($"Expected page '{equals}', observed '{actual}'.");
+                    continue;
+                }
 
                 if (type == "visible_text")
                 {
-                    var actual = ReadElementText(element);
+                    var deadline = DateTime.UtcNow + checkWait;
+                    var actual = "";
+                    var expectedTrimmed = equals.Trim();
+                    while (true)
+                    {
+                        var element = window.FindFirstDescendant(cf => cf.ByAutomationId(target));
+                        if (element == null && DateTime.UtcNow >= deadline)
+                            throw new TimeoutException($"Check control not found: {target}");
+                        if (element == null)
+                        {
+                            Thread.Sleep(100);
+                            continue;
+                        }
+                        actual = ReadElementText(element).Trim();
+                        if (string.Equals(actual, expectedTrimmed, StringComparison.Ordinal) || DateTime.UtcNow >= deadline)
+                            break;
+                        Thread.Sleep(100);
+                    }
                     observed.Add($"{target}={actual}");
-                    if (!string.Equals(actual.Trim(), equals.Trim(), StringComparison.Ordinal))
+                    if (!string.Equals(actual, expectedTrimmed, StringComparison.Ordinal))
                         mismatches.Add($"Expected '{equals}' in {target}, observed '{actual}'.");
                 }
                 else if (type == "record_in_list")
                 {
-                    var rows = element.FindAllDescendants().Select(ReadElementText).Where(n => !string.IsNullOrEmpty(n)).ToList();
-                    var found = rows.Any(r => r.Contains(equals, StringComparison.OrdinalIgnoreCase));
+                    var deadline = DateTime.UtcNow + checkWait;
+                    var found = false;
+                    while (true)
+                    {
+                        var element = window.FindFirstDescendant(cf => cf.ByAutomationId(target));
+                        if (element == null && DateTime.UtcNow >= deadline)
+                            throw new TimeoutException($"Check control not found: {target}");
+                        if (element == null)
+                        {
+                            Thread.Sleep(100);
+                            continue;
+                        }
+                        var rows = element.FindAllDescendants().Select(ReadElementText).Where(n => !string.IsNullOrEmpty(n)).ToList();
+                        found = rows.Any(r => r.Contains(equals, StringComparison.OrdinalIgnoreCase));
+                        if (found || DateTime.UtcNow >= deadline)
+                            break;
+                        Thread.Sleep(100);
+                    }
                     observed.Add($"{target} contains '{equals}'={found}");
                     if (!found)
                         mismatches.Add($"Expected '{equals}' in list {target}, but it was not found.");
                 }
-                else if (type == "page_open")
+                else if (type == "record_not_in_list")
                 {
-                    var actual = window.Title ?? element.Name ?? "";
-                    observed.Add($"page={actual}");
-                    if (!actual.Contains(equals, StringComparison.OrdinalIgnoreCase))
-                        mismatches.Add($"Expected page '{equals}', observed '{actual}'.");
+                    var timer = Stopwatch.StartNew();
+                    var initial = "";
+                    while (timer.Elapsed < checkWait)
+                    {
+                        var grid = window.FindFirstDescendant(cf => cf.ByAutomationId(target));
+                        initial = grid?.Properties.ItemStatus.ValueOrDefault ?? "";
+                        if (GridRefresh.IsExactLoadedSignal(initial))
+                            break;
+                        Thread.Sleep(100);
+                    }
+                    var refresh = new GridRefresh(initial);
+                    var refreshBtn = window.FindFirstDescendant(cf => cf.ByAutomationId("RefreshButton"))
+                        ?? window.FindFirstDescendant(cf => cf.ByAutomationId("ReloadButton"))
+                        ?? throw new TimeoutException("Cannot refresh list: RefreshButton/ReloadButton not found.");
+                    refreshBtn.AsButton().Invoke();
+
+                    List<string>? rows = null;
+                    while (timer.Elapsed < checkWait)
+                    {
+                        var grid = window.FindFirstDescendant(cf => cf.ByAutomationId(target));
+                        if (grid != null && refresh.Observe(grid.Properties.ItemStatus.ValueOrDefault ?? ""))
+                        {
+                            rows = grid.FindAllDescendants().Select(ReadElementText).ToList();
+                            break;
+                        }
+                        Thread.Sleep(100);
+                    }
+                    if (rows == null)
+                        throw new TimeoutException($"List control {target} did not confirm fresh loading after refresh.");
+                    var found = rows.Any(r => r.Contains(equals, StringComparison.OrdinalIgnoreCase));
+                    observed.Add($"{target} contains '{equals}'={found}");
+                    if (found)
+                        mismatches.Add($"Expected '{equals}' not to be in list {target}, but it was found.");
                 }
+                else
+                {
+                    throw new InvalidOperationException($"Unsupported check type: {type}");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(screenshotPath))
+            {
+                var img = Capture.Element(window);
+                img.ToFile(screenshotPath);
             }
 
             var status = mismatches.Count == 0 ? "PASS" : "FAIL";
@@ -233,6 +323,20 @@ public class Program
         }
         catch { /* ignore unsupported value pattern */ }
         return element.AsLabel()?.Text ?? element.AsTextBox()?.Text ?? element.Name ?? "";
+    }
+
+    private static void WaitForProcessExit(int pid, int timeoutMs)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            if (!proc.WaitForExit(timeoutMs))
+                throw new TimeoutException($"Previous app process ({pid}) did not exit within {timeoutMs}ms.");
+        }
+        catch (ArgumentException)
+        {
+            // Process already exited.
+        }
     }
 
     private static Application AttachOrLaunch(string target)

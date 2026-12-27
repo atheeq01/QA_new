@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -13,9 +14,15 @@ from ..cases import (
     ControlInfo,
     LogEntry,
     TestCase,
+    find_unsupported_check_type,
     read_redacted_logs,
     redact_text,
     require_test_database,
+)
+from .playwright_web import (
+    _LIST_SNAPSHOT,
+    _confirmed_click,
+    _wait_for_operation_complete,
 )
 from .wpf import DEFAULT_CUSTOMER_CONTROLS, _write_placeholder_png
 
@@ -109,10 +116,8 @@ class SeleniumWebAdapter:
             raise RuntimeError(f"Selenium inspect failed at {url}: {exc}") from exc
         finally:
             if driver is not None:
-                try:
+                with contextlib.suppress(Exception):
                     driver.quit()
-                except Exception:  # noqa: BLE001
-                    pass
 
     def run_case(
         self,
@@ -126,6 +131,18 @@ class SeleniumWebAdapter:
     ) -> CaseResult:
         """Execute one approved web test case using Selenium WebDriver."""
         require_test_database(test_db)
+        unsupported = find_unsupported_check_type(case)
+        if unsupported:
+            return CaseResult(
+                case_id=case.id,
+                title=case.title,
+                requirement=case.requirement,
+                status="BLOCKED",
+                status_label="Blocked",
+                summary=f"Unsupported check type: {unsupported}",
+                expected=case.expected,
+                observed=f"Check type '{unsupported}' is not supported.",
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
         screenshot_path = output_dir / f"{case.id}.png"
         extra_logs = read_redacted_logs(log_paths)
@@ -166,22 +183,35 @@ class SeleniumWebAdapter:
         driver = None
 
         try:
+            from selenium.common.exceptions import StaleElementReferenceException
+            from selenium.webdriver.common.by import By
             from selenium.webdriver.support.ui import Select
 
             driver = self._create_driver()
             driver.set_page_load_timeout(timeout)
             driver.get(url)
 
+            def read_state() -> tuple[str | None, int | None]:
+                state, raw = driver.execute_script(
+                    "return [document.body?.dataset.opState, document.body?.dataset.opSeq]"
+                )
+                return state, int(raw) if raw and raw.isdecimal() else None
+
+            needs_absence = any(c.type == "record_not_in_list" for c in case.checks)
             for step in case.steps:
                 ts = datetime.now(UTC).strftime("%H:%M:%S")
                 if step.action == "restart":
                     driver.refresh()
                 elif step.action == "click":
-                    self._find_element(driver, step.target, timeout=min(timeout, 10)).click()
+                    with _confirmed_click(read_state, needs_absence):
+                        self._find_element(driver, step.target, timeout=min(timeout, 10)).click()
                 elif step.action == "fill":
                     el = self._find_element(driver, step.target, timeout=min(timeout, 10))
                     el.clear()
                     el.send_keys(step.value)
+                elif step.action == "clear":
+                    el = self._find_element(driver, step.target, timeout=min(timeout, 10))
+                    el.clear()
                 elif step.action == "select":
                     el = self._find_element(driver, step.target, timeout=min(timeout, 10))
                     sel = Select(el)
@@ -193,10 +223,8 @@ class SeleniumWebAdapter:
                     {"action": step.action, "target": step.target, "status": "ok", "timestamp": ts}
                 )
 
-            driver.save_screenshot(str(screenshot_path))
-
             # Collect browser console errors if supported by the driver
-            try:
+            with contextlib.suppress(Exception):
                 for entry in driver.get_log("browser"):
                     level = str(entry.get("level", "INFO")).upper()
                     if level in ("SEVERE", "ERROR", "WARNING"):
@@ -207,23 +235,22 @@ class SeleniumWebAdapter:
                                 message=redact_text(str(entry.get("message", ""))[:300]),
                             )
                         )
-            except Exception:  # noqa: BLE001
-                pass
 
             mismatches: list[str] = []
             observed_parts: list[str] = []
             for check in case.checks:
                 if check.type == "visible_text":
+                    target_text = check.equals.strip()
                     deadline = time.time() + 5
                     actual = ""
                     while time.time() < deadline:
                         el = self._find_element(driver, check.target, timeout=5)
                         actual = (el.text or el.get_attribute("value") or "").strip() if el.is_displayed() else ""
-                        if check.equals.strip() in actual:
+                        if actual == target_text:
                             break
                         time.sleep(0.2)
                     observed_parts.append(f"{check.target}={actual}")
-                    if check.equals.strip() not in actual:
+                    if actual != target_text:
                         mismatches.append(f"Expected '{check.equals}', observed '{actual}'.")
                 elif check.type == "record_in_list":
                     deadline = time.time() + 5
@@ -239,11 +266,42 @@ class SeleniumWebAdapter:
                     observed_parts.append(f"{check.target} contains '{check.equals}'={found}")
                     if not found:
                         mismatches.append(f"Expected '{check.equals}' in {check.target}, not found.")
+                elif check.type == "record_not_in_list":
+                    _wait_for_operation_complete(read_state, None, require_transition=False)
+                    driver.refresh()
+                    deadline = time.monotonic() + 5
+                    by = By.XPATH if check.target.startswith("/") else By.CSS_SELECTOR
+                    while time.monotonic() < deadline:
+                        matches = []
+                        if not check.target.startswith(("#", ".", "[", "/")):
+                            matches = driver.find_elements(By.ID, check.target)
+                        if not matches:
+                            matches = driver.find_elements(by, check.target)
+                        if len(matches) == 1:
+                            try:
+                                actual = driver.execute_script(f"return ({_LIST_SNAPSHOT})(arguments[0])", matches[0])
+                                if actual is not None:
+                                    break
+                            except StaleElementReferenceException:
+                                # The grid was replaced between lookup and snapshot.
+                                time.sleep(0.1)
+                                continue
+                        time.sleep(0.1)
+                    else:
+                        raise RuntimeError(f"List control {check.target} missing, ambiguous or not confirmed loaded.")
+                    found = check.equals.lower() in actual.lower()
+                    observed_parts.append(f"{check.target} contains '{check.equals}'={found}")
+                    if found:
+                        mismatches.append(f"Expected '{check.equals}' not to be in {check.target}, but it was found.")
                 elif check.type == "page_open":
                     title = str(driver.title or "")
                     observed_parts.append(f"page={title}")
                     if check.equals.lower() not in title.lower():
                         mismatches.append(f"Expected page '{check.equals}', observed '{title}'.")
+                else:
+                    raise ValueError(f"Unsupported check type: {check.type}")
+
+            driver.save_screenshot(str(screenshot_path))
 
             status = "PASS" if not mismatches else "FAIL"
             status_label = "Pass" if status == "PASS" else "Fail: wrong result"
@@ -277,7 +335,5 @@ class SeleniumWebAdapter:
             )
         finally:
             if driver is not None:
-                try:
+                with contextlib.suppress(Exception):
                     driver.quit()
-                except Exception:  # noqa: BLE001
-                    pass

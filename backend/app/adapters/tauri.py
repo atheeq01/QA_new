@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -14,11 +15,26 @@ from ..cases import (
     ControlInfo,
     LogEntry,
     TestCase,
+    find_unsupported_check_type,
     read_redacted_logs,
     redact_text,
     require_test_database,
 )
+from .playwright_web import (
+    _confirmed_click,
+    _read_op_state,
+    _wait_for_loaded_list,
+    _wait_for_operation_complete,
+)
 from .wpf import DEFAULT_CUSTOMER_CONTROLS, _write_placeholder_png
+
+
+def _normalize_selector(target: str) -> str:
+    """Convert bare control ids into CSS selectors matching data-testid, id, or name."""
+    cleaned = target.strip()
+    if cleaned.startswith(("[", "#", ".", "/", "css=", "xpath=", "text=")):
+        return cleaned
+    return f'[data-testid="{cleaned}"], #{cleaned}, [name="{cleaned}"]'
 
 
 class TauriAdapter:
@@ -46,7 +62,9 @@ class TauriAdapter:
                     """() => {
                         const els = document.querySelectorAll('input, button, select, textarea, [data-testid]');
                         return Array.from(els).map((el, i) => ({
-                            id: el.getAttribute('data-testid') || el.id || el.name || `control-${i}`,
+                            id: el.getAttribute('data-testid')
+                                ? `[data-testid="${el.getAttribute('data-testid')}"]`
+                                : (el.id ? `#${el.id}` : (el.name ? `[name="${el.name}"]` : `control-${i}`)),
                             name: el.getAttribute('aria-label') || el.textContent?.trim() || el.placeholder || el.id || `control-${i}`,
                             type: el.tagName.toLowerCase() === 'button' ? 'Button' : 'Text box',
                             enabled: !el.disabled
@@ -69,6 +87,18 @@ class TauriAdapter:
     ) -> CaseResult:
         """Execute one approved Tauri test case and record failed API calls and logs."""
         require_test_database(test_db)
+        unsupported = find_unsupported_check_type(case)
+        if unsupported:
+            return CaseResult(
+                case_id=case.id,
+                title=case.title,
+                requirement=case.requirement,
+                status="BLOCKED",
+                status_label="Blocked",
+                summary=f"Unsupported check type: {unsupported}",
+                expected=case.expected,
+                observed=f"Check type '{unsupported}' is not supported.",
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
         screenshot_path = output_dir / f"{case.id}.png"
         extra_logs = read_redacted_logs(log_paths)
@@ -130,41 +160,74 @@ class TauriAdapter:
                     page.on("requestfailed", on_failed)
 
                 timeout_ms = timeout * 1000
+
+                def read_state() -> tuple[str | None, int | None]:
+                    return _read_op_state(page)
+
+                needs_absence = any(c.type == "record_not_in_list" for c in case.checks)
                 for step in case.steps:
+                    sel = _normalize_selector(step.target)
                     if step.action == "restart":
                         page.reload(timeout=timeout_ms)
                     elif step.action == "click":
-                        page.locator(step.target).first.click(timeout=timeout_ms)
+                        with _confirmed_click(read_state, needs_absence):
+                            page.locator(sel).first.click(timeout=timeout_ms)
+                    elif step.action == "clear":
+                        page.locator(sel).first.fill("", timeout=timeout_ms)
                     elif step.action == "fill":
-                        page.locator(step.target).first.fill(step.value, timeout=timeout_ms)
+                        page.locator(sel).first.fill(step.value, timeout=timeout_ms)
                     elif step.action == "select":
-                        page.locator(step.target).first.select_option(step.value, timeout=timeout_ms)
+                        page.locator(sel).first.select_option(step.value, timeout=timeout_ms)
                     steps_log.append(
                         {"action": step.action, "target": step.target, "status": "ok", "timestamp": now}
                     )
 
-                if hasattr(page, "screenshot"):
-                    page.screenshot(path=str(screenshot_path))
-
                 mismatches: list[str] = []
                 observed_parts: list[str] = []
                 for check in case.checks:
+                    sel = _normalize_selector(check.target)
                     if check.type == "visible_text":
-                        actual = str(page.locator(check.target).first.inner_text(timeout=timeout_ms)).strip()
+                        target_text = check.equals.strip()
+                        deadline = time.monotonic() + 5.0
+                        actual = ""
+                        while True:
+                            actual = str(page.locator(sel).first.inner_text(timeout=timeout_ms)).strip()
+                            if actual == target_text or time.monotonic() >= deadline:
+                                break
+                            time.sleep(0.1)
                         observed_parts.append(f"{check.target}={actual}")
-                        if actual != check.equals.strip():
+                        if actual != target_text:
                             mismatches.append(f"Expected '{check.equals}', observed '{actual}'.")
                     elif check.type == "record_in_list":
-                        actual = str(page.locator(check.target).first.inner_text(timeout=timeout_ms))
-                        found = check.equals.lower() in actual.lower()
+                        deadline = time.monotonic() + 5.0
+                        actual = ""
+                        found = False
+                        while True:
+                            actual = str(page.locator(sel).first.inner_text(timeout=timeout_ms))
+                            found = check.equals.lower() in actual.lower()
+                            if found or time.monotonic() >= deadline:
+                                break
+                            time.sleep(0.1)
                         observed_parts.append(f"{check.target} contains '{check.equals}'={found}")
                         if not found:
                             mismatches.append(f"Expected '{check.equals}' in {check.target}, not found.")
+                    elif check.type == "record_not_in_list":
+                        _wait_for_operation_complete(read_state, None, require_transition=False)
+                        actual = _wait_for_loaded_list(page, sel, timeout_ms=timeout_ms)
+                        found = check.equals.lower() in actual.lower()
+                        observed_parts.append(f"{check.target} contains '{check.equals}'={found}")
+                        if found:
+                            mismatches.append(f"Expected '{check.equals}' not to be in {check.target}, but it was found.")
                     elif check.type == "page_open":
                         title = str(page.title())
                         observed_parts.append(f"page={title}")
                         if check.equals.lower() not in title.lower():
                             mismatches.append(f"Expected page '{check.equals}', observed '{title}'.")
+                    else:
+                        raise ValueError(f"Unsupported check type: {check.type}")
+
+                if hasattr(page, "screenshot"):
+                    page.screenshot(path=str(screenshot_path))
 
                 status = "PASS" if not mismatches else "FAIL"
                 status_label = "Pass" if status == "PASS" else ("Fail: API error" if api_calls else "Fail: wrong result")

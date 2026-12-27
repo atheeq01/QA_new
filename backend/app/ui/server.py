@@ -69,6 +69,7 @@ class TriageBody(BaseModel):
     session_id: str = "default"
     decision: Literal["app_bug", "expected_behaviour", "wrong_test"]
     note: str = ""
+    run_id: str | None = None
 
 
 class ResetBody(BaseModel):
@@ -181,7 +182,7 @@ def create_app(service: ErpQaService | None = None) -> FastAPI:
     @app.post("/api/results/{case_id}/triage")
     def post_triage(case_id: str, body: TriageBody) -> dict:
         try:
-            return svc.triage_result(body.session_id, case_id, body.decision, body.note)
+            return svc.triage_result(body.session_id, case_id, body.decision, body.note, run_id=body.run_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -189,11 +190,28 @@ def create_app(service: ErpQaService | None = None) -> FastAPI:
     def post_reset(body: ResetBody) -> dict:
         return svc.reset_session(body.session_id)
 
+    @app.get("/api/reports/{session_id}/{run_id}/{filename}")
+    def get_run_report_file(session_id: str, run_id: str, filename: str) -> FileResponse:
+        for seg in (session_id, run_id, filename):
+            if "/" in seg or "\\" in seg or ".." in seg:
+                raise HTTPException(status_code=400, detail="Invalid report path")
+        base = svc.reports_dir.resolve()
+        target = (base / session_id / run_id / filename).resolve()
+        if not target.is_relative_to(base) or not target.is_file():
+            raise HTTPException(status_code=404, detail="Report file not found")
+        return FileResponse(target)
+
     @app.get("/api/reports/{session_id}/{filename}")
     def get_report_file(session_id: str, filename: str) -> FileResponse:
         if "/" in filename or "\\" in filename or ".." in filename or ".." in session_id:
             raise HTTPException(status_code=400, detail="Invalid report path")
         base = svc.reports_dir.resolve()
+        state = svc.get_state(session_id)
+        latest_run_id = state.get("latest_run_id", "")
+        if latest_run_id and "/" not in latest_run_id and "\\" not in latest_run_id and ".." not in latest_run_id:
+            run_target = (base / session_id / latest_run_id / filename).resolve()
+            if run_target.is_relative_to(base) and run_target.is_file():
+                return FileResponse(run_target)
         target = (base / session_id / filename).resolve()
         if not target.is_relative_to(base) or not target.is_file():
             raise HTTPException(status_code=404, detail="Report file not found")

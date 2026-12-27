@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, TypedDict
@@ -21,7 +23,9 @@ from ..cases import (
     CaseResult,
     ControlInfo,
     TestCase,
+    build_run_variables,
     require_test_database,
+    resolve_case_placeholders,
     suite_digest,
     validate_suite,
 )
@@ -40,6 +44,14 @@ DEFAULT_DB = ROOT / "data" / "sessions" / "erp_qa.sqlite"
 REPORTS_DIR = ROOT / "runs" / "erp"
 
 _APPROVAL_WORDS = {"ok", "okay", "yes", "yep", "sure", "approve", "approved", "go", "run it", "lgtm"}
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _validate_path_segment(value: str, label: str) -> str:
+    cleaned = (value or "").strip()
+    if not cleaned or "/" in cleaned or "\\" in cleaned or ".." in cleaned or not _SAFE_SEGMENT_RE.match(cleaned):
+        raise ValueError(f"Invalid {label}")
+    return cleaned
 
 
 class ChatState(TypedDict, total=False):
@@ -65,6 +77,8 @@ class ChatState(TypedDict, total=False):
     approved_digest: str
     results: list[dict]
     report_path: str
+    latest_run_id: str
+    runs: dict[str, dict]
 
 
 def _review_digest(state: ChatState, cases: list[TestCase]) -> str:
@@ -160,7 +174,24 @@ class ErpQaService:
                 updated_at TEXT NOT NULL
             )"""
         )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS erp_sequences (
+                name TEXT PRIMARY KEY,
+                value INTEGER NOT NULL
+            )"""
+        )
         return conn
+
+    def _next_run_sequence(self) -> int:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO erp_sequences (name, value)
+                   VALUES ('run_token', 1)
+                   ON CONFLICT(name) DO UPDATE SET value = value + 1"""
+            )
+            row = conn.execute("SELECT value FROM erp_sequences WHERE name = 'run_token'").fetchone()
+            conn.commit()
+        return int(row[0]) if row else 1
 
     def _load(self, session_id: str) -> ChatState:
         with self._connect() as conn:
@@ -193,6 +224,8 @@ class ErpQaService:
             "approved_digest": "",
             "results": [],
             "report_path": "",
+            "latest_run_id": "",
+            "runs": {},
         }
 
     def _save(self, session_id: str, state: ChatState) -> ChatState:
@@ -242,13 +275,20 @@ class ErpQaService:
         current_digest = _review_digest(state, cases) if active_cases else ""
         approved = bool(state.get("approved_digest") and state["approved_digest"] == current_digest)
         report_path = state.get("report_path", "")
-        report_url = f"/api/reports/{state['session_id']}/report.html" if report_path else ""
+        latest_run_id = state.get("latest_run_id", "")
+        if latest_run_id:
+            report_url = f"/api/reports/{state['session_id']}/{latest_run_id}/report.html"
+        elif report_path:
+            report_url = f"/api/reports/{state['session_id']}/report.html"
+        else:
+            report_url = ""
         return {
             **state,
             "current_digest": current_digest,
             "is_approved": approved,
             "active_case_count": len(active_cases),
             "report_url": report_url,
+            "latest_run_id": latest_run_id,
             "ai_providers": detect_ai_providers(),
         }
 
@@ -521,11 +561,13 @@ class ErpQaService:
                 }
             )
         elif lower == "report":
-            msg = (
-                f"Report is ready at /api/reports/{session_id}/report.html"
-                if state.get("report_path")
-                else "No run results yet. Approve and run cases first."
-            )
+            latest_run_id = state.get("latest_run_id", "")
+            if latest_run_id:
+                msg = f"Report is ready at /api/reports/{session_id}/{latest_run_id}/report.html"
+            elif state.get("report_path"):
+                msg = f"Report is ready at /api/reports/{session_id}/report.html"
+            else:
+                msg = "No run results yet. Approve and run cases first."
             messages.append({"role": "agent", "text": msg})
         else:
             messages.append(
@@ -638,12 +680,22 @@ class ErpQaService:
             or eff_target != reviewed_target or db != reviewed_db or logs != reviewed_logs
         ):
             raise PermissionError("Live runs must use the reviewed target, engine, database and logs. Start a new review to change them.")
+        _validate_path_segment(session_id, "session_id")
+        run_id = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+        _validate_path_segment(run_id, "run_id")
+
         adapter = self._adapter_for(app, build_mode, engine=eff_engine, target_url=eff_target)
-        out_dir = self.reports_dir / session_id
+        base = self.reports_dir.resolve()
+        out_dir = (base / session_id / run_id).resolve()
+        if not out_dir.is_relative_to(base):
+            raise ValueError("Invalid report output path")
         out_dir.mkdir(parents=True, exist_ok=True)
 
+        variables = build_run_variables(sequence=self._next_run_sequence())
+        resolved_cases = resolve_case_placeholders(active, variables)
+
         results: list[CaseResult] = []
-        for case in active:
+        for case in resolved_cases:
             res = adapter.run_case(case, db, out_dir, log_paths=logs)
             if res.status == "FAIL" and not res.possible_cause:
                 explanation = explain_failure(
@@ -654,17 +706,32 @@ class ErpQaService:
                 res = res.model_copy(update={"possible_cause": explanation["possible_cause"]})
             results.append(res)
         report_file = generate_report(
-            {"app": app, "test_db": db, "build_mode": build_mode},
-            active,
+            {"app": app, "test_db": db, "build_mode": build_mode, "run_id": run_id},
+            resolved_cases,
             results,
             out_dir / "report.html",
         )
+
+        runs = dict(state.get("runs", {}))
+        runs[run_id] = {
+            "run_id": run_id,
+            "created_at": _now(),
+            "app": app,
+            "test_db": db,
+            "build_mode": build_mode,
+            "resolved_cases": [c.model_dump() for c in resolved_cases],
+            "results": [r.model_dump() for r in results],
+            "report_path": str(report_file),
+            "report_url": f"/api/reports/{session_id}/{run_id}/report.html",
+        }
 
         state.update(
             test_db=db,
             build_mode=build_mode,
             results=[r.model_dump() for r in results],
             report_path=str(report_file),
+            latest_run_id=run_id,
+            runs=runs,
             phase="complete",
         )
         self._save(session_id, state)
@@ -676,11 +743,45 @@ class ErpQaService:
         case_id: str,
         decision: Literal["app_bug", "expected_behaviour", "wrong_test"],
         note: str = "",
+        *,
+        run_id: str | None = None,
     ) -> dict:
+        _validate_path_segment(session_id, "session_id")
         state = self._load(session_id)
+        runs = dict(state.get("runs", {}))
+        target_run_id = run_id or state.get("latest_run_id", "")
+
+        if target_run_id:
+            _validate_path_segment(target_run_id, "run_id")
+            if target_run_id not in runs:
+                raise ValueError(f"Run not found: {target_run_id}")
+            run_record = dict(runs[target_run_id])
+            raw_results = run_record.get("results", [])
+            cases = [TestCase.model_validate(c) for c in run_record.get("resolved_cases", [])]
+            base = self.reports_dir.resolve()
+            out_dir = (base / session_id / target_run_id).resolve()
+            if not out_dir.is_relative_to(base):
+                raise ValueError("Invalid report output path")
+            meta = {
+                "app": run_record.get("app", state.get("app", "wpf")),
+                "test_db": run_record.get("test_db", state.get("test_db", "ERP_Test")),
+                "build_mode": run_record.get("build_mode", state.get("build_mode", "buggy")),
+                "run_id": target_run_id,
+            }
+        else:
+            run_record = None
+            raw_results = state.get("results", [])
+            cases = [TestCase.model_validate(c) for c in state.get("cases", []) if c.get("status") != "Rejected"]
+            out_dir = self.reports_dir / session_id
+            meta = {
+                "app": state.get("app", "wpf"),
+                "test_db": state.get("test_db", "ERP_Test"),
+                "build_mode": state.get("build_mode", "buggy"),
+            }
+
         updated: list[CaseResult] = []
         found = False
-        for raw in state.get("results", []):
+        for raw in raw_results:
             res = CaseResult.model_validate(raw)
             if res.case_id == case_id:
                 res = res.model_copy(update={"triage_decision": decision, "triage_note": note})
@@ -689,19 +790,17 @@ class ErpQaService:
         if not found:
             raise ValueError(f"Result not found for case: {case_id}")
 
-        cases = [TestCase.model_validate(c) for c in state.get("cases", []) if c.get("status") != "Rejected"]
-        out_dir = self.reports_dir / session_id
-        report_file = generate_report(
-            {
-                "app": state.get("app", "wpf"),
-                "test_db": state.get("test_db", "ERP_Test"),
-                "build_mode": state.get("build_mode", "buggy"),
-            },
-            cases,
-            updated,
-            out_dir / "report.html",
-        )
-        state["results"] = [r.model_dump() for r in updated]
-        state["report_path"] = str(report_file)
+        report_file = generate_report(meta, cases, updated, out_dir / "report.html")
+        if target_run_id and run_record is not None:
+            run_record["results"] = [r.model_dump() for r in updated]
+            run_record["report_path"] = str(report_file)
+            runs[target_run_id] = run_record
+            state["runs"] = runs
+            if target_run_id == state.get("latest_run_id", ""):
+                state["results"] = [r.model_dump() for r in updated]
+                state["report_path"] = str(report_file)
+        else:
+            state["results"] = [r.model_dump() for r in updated]
+            state["report_path"] = str(report_file)
         self._save(session_id, state)
         return self._public_view(state)

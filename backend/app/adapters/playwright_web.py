@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ from ..cases import (
     ControlInfo,
     LogEntry,
     TestCase,
+    find_unsupported_check_type,
     read_redacted_logs,
     redact_text,
     require_test_database,
@@ -38,6 +39,88 @@ def _wait_for_text(page: Any, selector: str, expected: str, seconds: float = 5.0
         if expected.lower() in actual.lower() or time.monotonic() >= deadline:
             return actual
         time.sleep(0.1)
+
+
+def _wait_for_exact_text(page: Any, selector: str, expected: str, seconds: float = 5.0) -> str:
+    """Poll until the element's trimmed text matches expected (case-sensitive exact match)."""
+    target = expected.strip()
+    deadline = time.monotonic() + seconds
+    while True:
+        loc = page.locator(selector).first
+        visible = loc.is_visible() if hasattr(loc, "is_visible") else True
+        actual = str(loc.inner_text(timeout=int(seconds * 1000))).strip() if visible else ""
+        if actual == target or time.monotonic() >= deadline:
+            return actual
+        time.sleep(0.1)
+
+
+def _read_op_state(page: Any) -> tuple[str | None, int | None]:
+    """Sample both markers together so they describe the same operation."""
+    state, raw = page.evaluate(
+        "() => [document.body?.dataset.opState, document.body?.dataset.opSeq]"
+    )
+    return state, int(raw) if raw and raw.isdecimal() else None
+
+
+def _wait_for_operation_complete(
+    read_state: Callable[[], tuple[str | None, int | None]],
+    op_seq_before: int | None,
+    seconds: float = 5.0,
+    *,
+    require_transition: bool = True,
+) -> None:
+    """An idle page alone does not prove that a click has finished."""
+    deadline = time.monotonic() + seconds
+    saw_busy = False
+    while time.monotonic() < deadline:
+        state, seq = read_state()
+        if state == "busy":
+            saw_busy = True
+        if state == "idle":
+            advanced = seq is not None and op_seq_before is not None and seq > op_seq_before
+            if not require_transition or advanced or (op_seq_before is None and saw_busy):
+                return
+        time.sleep(0.1)
+    raise RuntimeError("Operation completion could not be confirmed before refreshing the list.")
+
+
+@contextmanager
+def _confirmed_click(read_state: Callable[[], tuple[str | None, int | None]], required: bool):
+    """Do not let a later click or reload replace proof of an earlier write."""
+    if not required:
+        yield
+        return
+    state, baseline = read_state()
+    if state != "idle":
+        raise RuntimeError("Cannot confirm an idle application before clicking.")
+    yield
+    _wait_for_operation_complete(read_state, baseline)
+
+
+# An empty, loaded list may have zero height. Read readiness and rows in
+# one DOM snapshot so a rerender cannot invalidate the loading signal.
+_LIST_SNAPSHOT = """e => {
+    const visible = e.checkVisibility({visibilityProperty: true, opacityProperty: true})
+        && !e.closest('[hidden], [aria-hidden="true"]');
+    const empty = !e.children.length && !e.textContent.trim();
+    if (!visible || e.dataset.loaded !== "true") return null;
+    if (empty) return "";
+    return e.getBoundingClientRect().height > 0 && e.innerText.trim() ? e.innerText : null;
+}"""
+
+
+def _wait_for_loaded_list(page: Any, selector: str, seconds: float = 5.0, timeout_ms: int = 30000) -> str:
+    """Reload page and wait for positive confirmation that the list finished loading."""
+    page.reload(timeout=timeout_ms)
+    deadline = time.monotonic() + seconds
+    loc = page.locator(selector)
+    while time.monotonic() < deadline:
+        if loc.count() == 1:
+            text = loc.evaluate(_LIST_SNAPSHOT, timeout=int(seconds * 1000))
+            if text is not None:
+                return text
+        time.sleep(0.1)
+    raise RuntimeError(f"List control {selector} missing, ambiguous or not confirmed loaded.")
 
 
 class PlaywrightWebAdapter:
@@ -106,6 +189,18 @@ class PlaywrightWebAdapter:
     ) -> CaseResult:
         """Execute one approved web test case and capture failed API calls, console errors, and screenshot."""
         require_test_database(test_db)
+        unsupported = find_unsupported_check_type(case)
+        if unsupported:
+            return CaseResult(
+                case_id=case.id,
+                title=case.title,
+                requirement=case.requirement,
+                status="BLOCKED",
+                status_label="Blocked",
+                summary=f"Unsupported check type: {unsupported}",
+                expected=case.expected,
+                observed=f"Check type '{unsupported}' is not supported.",
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
         screenshot_path = output_dir / f"{case.id}.png"
         extra_logs = read_redacted_logs(log_paths)
@@ -201,14 +296,21 @@ class PlaywrightWebAdapter:
                     page.on("pageerror", on_pageerror)
                     page.on("console", on_console)
 
+                def read_state() -> tuple[str | None, int | None]:
+                    return _read_op_state(page)
+
+                needs_absence = any(c.type == "record_not_in_list" for c in case.checks)
                 for step in case.steps:
                     ts = datetime.now(UTC).strftime("%H:%M:%S")
                     if step.action == "restart":
                         page.reload(timeout=timeout_ms)
                     elif step.action == "click":
-                        page.locator(step.target).first.click(timeout=timeout_ms)
+                        with _confirmed_click(read_state, needs_absence):
+                            page.locator(step.target).first.click(timeout=timeout_ms)
                     elif step.action == "fill":
                         page.locator(step.target).first.fill(step.value, timeout=timeout_ms)
+                    elif step.action == "clear":
+                        page.locator(step.target).first.fill("", timeout=timeout_ms)
                     elif step.action == "select":
                         page.locator(step.target).first.select_option(step.value, timeout=timeout_ms)
                     steps_log.append(
@@ -219,9 +321,9 @@ class PlaywrightWebAdapter:
                 observed_parts: list[str] = []
                 for check in case.checks:
                     if check.type == "visible_text":
-                        actual = _wait_for_text(page, check.target, check.equals.strip())
+                        actual = _wait_for_exact_text(page, check.target, check.equals)
                         observed_parts.append(f"{check.target}={actual}")
-                        if check.equals.strip() not in actual:
+                        if actual.strip() != check.equals.strip():
                             mismatches.append(f"Expected '{check.equals}', observed '{actual}'.")
                     elif check.type == "record_in_list":
                         actual = _wait_for_text(page, check.target, check.equals)
@@ -229,11 +331,20 @@ class PlaywrightWebAdapter:
                         observed_parts.append(f"{check.target} contains '{check.equals}'={found}")
                         if not found:
                             mismatches.append(f"Expected '{check.equals}' in {check.target}, not found.")
+                    elif check.type == "record_not_in_list":
+                        _wait_for_operation_complete(read_state, None, require_transition=False)
+                        actual = _wait_for_loaded_list(page, check.target, seconds=5.0, timeout_ms=timeout_ms)
+                        found = check.equals.lower() in actual.lower()
+                        observed_parts.append(f"{check.target} contains '{check.equals}'={found}")
+                        if found:
+                            mismatches.append(f"Expected '{check.equals}' not to be in {check.target}, but it was found.")
                     elif check.type == "page_open":
                         title = str(page.title())
                         observed_parts.append(f"page={title}")
                         if check.equals.lower() not in title.lower():
                             mismatches.append(f"Expected page '{check.equals}', observed '{title}'.")
+                    else:
+                        raise ValueError(f"Unsupported check type: {check.type}")
 
                 if hasattr(page, "screenshot"):
                     page.screenshot(path=str(screenshot_path), full_page=True)

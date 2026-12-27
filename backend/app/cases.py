@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -34,7 +36,7 @@ _SECRET_PATTERNS = [
 class Step(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["click", "fill", "select", "restart"]
+    action: Literal["click", "fill", "select", "restart", "clear"]
     target: str = Field(min_length=1, max_length=256)
     value: str = Field(default="", max_length=2048)
 
@@ -43,6 +45,8 @@ class Step(BaseModel):
         self.target = self.target.strip()
         if not self.target:
             raise ValueError("Step target cannot be blank")
+        if self.action == "clear" and self.value:
+            raise ValueError("A clear step cannot supply a value")
         if self.action in ("fill", "select") and self.value == "":
             raise ValueError(f"Step action '{self.action}' requires a non-empty value")
         return self
@@ -51,7 +55,7 @@ class Step(BaseModel):
 class Check(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["visible_text", "record_in_list", "page_open"]
+    type: Literal["visible_text", "record_in_list", "record_not_in_list", "page_open"]
     target: str = Field(min_length=1, max_length=256)
     equals: str = Field(min_length=1, max_length=2048)
 
@@ -263,3 +267,81 @@ def read_redacted_logs(log_paths: list[str] | None, max_lines: int = 50) -> list
             level = "ERROR" if "ERROR" in clean.upper() else "INFO"
             entries.append(LogEntry(timestamp=now, level=level, message=clean))
     return entries
+
+
+_PLACEHOLDER_RE = re.compile(r"\{\{([a-zA-Z0-9_]+)\}\}")
+SUPPORTED_CHECK_TYPES = frozenset({"visible_text", "record_in_list", "record_not_in_list", "page_open"})
+
+_SEQ_LOCK = threading.Lock()
+_SEQ_COUNTER = 0
+
+
+def find_unsupported_check_type(case: TestCase) -> str | None:
+    """Return the first check type not in SUPPORTED_CHECK_TYPES, or None if all are valid."""
+    for check in case.checks:
+        if check.type not in SUPPORTED_CHECK_TYPES:
+            return str(check.type)
+    return None
+
+
+def build_run_variables(sequence: int | None = None) -> dict[str, str]:
+    """Generate unique per-run values for Customer test placeholders.
+
+    When a persisted monotonic sequence integer is provided, it is used directly.
+    Otherwise falls back to an in-process thread-safe monotonic counter.
+    """
+    if sequence is not None:
+        token = f"{sequence:08d}"
+    else:
+        global _SEQ_COUNTER
+        with _SEQ_LOCK:
+            _SEQ_COUNTER += 1
+            local_seq = _SEQ_COUNTER
+        token = f"{time.time_ns() // 1_000_000 % 10**8:08d}{local_seq:02d}"
+    return {
+        "tc01_name": f"Test Customer {token} 01",
+        "tc01_phone": f"555{token}01",
+        "tc02_phone": f"555{token}02",
+        "tc03_name": f"Test Customer {token} 03",
+        "tc04_name": f"Test Customer {token} 04",
+        "tc05_name": f"Unsaved Customer {token} 05",
+        "tc05_phone": f"555{token}05",
+    }
+
+
+def resolve_placeholders(text: str, variables: dict[str, str]) -> str:
+    """Replace {{key}} placeholders using the provided run variables."""
+    def substitute(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in variables:
+            raise ValueError(f"Unknown placeholder: {key}")
+        return variables[key]
+
+    resolved = _PLACEHOLDER_RE.sub(substitute, text)
+    if "{{" in resolved or "}}" in resolved:
+        raise ValueError("Malformed placeholder")
+    return resolved
+
+
+def resolve_case_placeholders(cases: list[TestCase], variables: dict[str, str]) -> list[TestCase]:
+    """Return new TestCase copies with placeholders substituted for execution."""
+    resolved: list[TestCase] = []
+    for case in cases:
+        resolved.append(
+            case.model_copy(
+                update={
+                    "preconditions": [resolve_placeholders(p, variables) for p in case.preconditions],
+                    "test_data": {k: resolve_placeholders(v, variables) for k, v in case.test_data.items()},
+                    "steps": [
+                        s.model_copy(update={"value": resolve_placeholders(s.value, variables)})
+                        for s in case.steps
+                    ],
+                    "checks": [
+                        k.model_copy(update={"equals": resolve_placeholders(k.equals, variables)})
+                        for k in case.checks
+                    ],
+                    "expected": resolve_placeholders(case.expected, variables),
+                }
+            )
+        )
+    return resolved

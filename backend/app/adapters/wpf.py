@@ -16,6 +16,7 @@ from ..cases import (
     ControlInfo,
     LogEntry,
     TestCase,
+    find_unsupported_check_type,
     read_redacted_logs,
     require_test_database,
 )
@@ -94,6 +95,18 @@ class WpfAdapter:
     ) -> CaseResult:
         """Execute one approved WPF test case against a verified test database."""
         require_test_database(test_db)
+        unsupported = find_unsupported_check_type(case)
+        if unsupported:
+            return CaseResult(
+                case_id=case.id,
+                title=case.title,
+                requirement=case.requirement,
+                status="BLOCKED",
+                status_label="Blocked",
+                summary=f"Unsupported check type: {unsupported}",
+                expected=case.expected,
+                observed=f"Check type '{unsupported}' is not supported.",
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
         screenshot_path = output_dir / f"{case.id}.png"
         extra_logs = read_redacted_logs(log_paths)

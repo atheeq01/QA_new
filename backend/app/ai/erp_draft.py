@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -18,6 +19,8 @@ from ..cases import (
     DraftResult,
     Step,
     TestCase,
+    build_run_variables,
+    resolve_case_placeholders,
     validate_suite,
 )
 
@@ -35,7 +38,19 @@ Inputs: requirements, git diff, list of controls, case JSON schema.
 - step.target must be copied exactly from a control "id". Use the same ids for
   check.target where possible. "restart" and "page_open" may use "MainWindow".
 - For "page_open", "equals" is the window or page title.
-- To leave a field empty, add no fill step. A fill value is never empty.
+- For negative, duplicate, and cancel cases, add a "record_not_in_list" check
+  after the status or "page_open" check to verify that the rejected record was
+  not saved. The runner waits for operation completion, refreshes, and waits
+  for confirmed list loading before checking; it returns BLOCKED if completion
+  cannot be confirmed or the list is missing or unloaded.
+- For Customer test cases, never hardcode customer names or valid digit-only
+  phone numbers. Use runtime placeholders: {{tc01_name}}, {{tc01_phone}},
+  {{tc02_phone}}, {{tc03_name}}, {{tc04_name}}, {{tc05_name}}, {{tc05_phone}}.
+  Reuse {{tc01_phone}} for the duplicate-phone case and {{tc01_name}} for the
+  persistence/restart case. Deliberately invalid inputs (such as "ABCDEF")
+  should remain literal.
+- To leave a field empty, use a "clear" step with no value before submitting.
+  A fill value is never empty.
 - "questions" is a list of plain strings. Answered questions are not asked again.
 
 Return only JSON: {"cases": [...], "questions": [...]}"""
@@ -197,9 +212,41 @@ def call_claude(
     return "".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
 
 
+def _customer_field(label: str) -> str | None:
+    """Match customer controls without treating Username or ProductName as Name."""
+    selector = re.fullmatch(r"""\[(?:data-testid|name|id)=["']([^"']+)["']\]""", label)
+    bare = selector.group(1) if selector else label
+    normalized = re.sub(r"[^a-z0-9]", "", bare.lower())
+    match = re.fullmatch(r"(?:customer)?(name|phone)(?:number)?(?:textbox|input|field)?", normalized)
+    return match.group(1) if match else None
+
+
+def _validate_customer_value(
+    case: TestCase, field: str | None, value: str, tokens: dict[str, str]
+) -> None:
+    if not field:
+        return
+    if field == "name" and "{{" not in value:
+        raise ValueError(f"{case.id} uses a hardcoded customer name. Use a name placeholder.")
+    if field == "phone" and "{{" not in value:
+        if value.strip().isdigit():
+            raise ValueError(f"{case.id} uses a hardcoded valid phone. Use a phone placeholder.")
+        if case.type == "Negative" or case.id == "TC-03":
+            return
+    if tokens.get(value) != field:
+        raise ValueError(f"{case.id} requires one {field} placeholder in the {field} field")
+    if case.id == "TC-01" and value != "{{tc01_" + field + "}}":
+        raise ValueError("TC-01 must use its own customer placeholders")
+    if case.id == "TC-04" and field == "phone" and value != "{{tc01_phone}}":
+        raise ValueError("TC-04 must reuse {{tc01_phone}} for the duplicate-phone case")
+
+
 def _control_id(controls: list[ControlInfo], keyword: str, fallback: str) -> str:
     for ctrl in controls:
-        if keyword in ctrl.name.lower() or keyword in ctrl.id.lower():
+        if keyword in ("name", "phone"):
+            if keyword in (_customer_field(ctrl.id), _customer_field(ctrl.name)):
+                return ctrl.id
+        elif keyword in ctrl.name.lower() or keyword in ctrl.id.lower():
             return ctrl.id
     return fallback
 
@@ -212,12 +259,32 @@ def _parse_draft(raw_text: str, controls: list[ControlInfo], app: str, engine: s
             return result
         raise ValueError("no test cases and no questions")
     known = {c.id for c in controls} | {"MainWindow"}
+    # Validate every token before review without changing the templates or
+    # consuming an execution sequence number.
+    variables = build_run_variables(sequence=0)
+    resolve_case_placeholders(result.cases, variables)
+    fields = {ctrl.id: _customer_field(ctrl.id) or _customer_field(ctrl.name) for ctrl in controls}
+    customer_form = {"name", "phone"} <= set(fields.values())
+    tokens = {"{{" + key + "}}": key.split("_")[-1] for key in variables}
     for case in result.cases:
         case.app, case.engine, case.status = app, engine, "Ready"
         # Only actions are strict: a status message is often not in the inspected list.
         unknown = sorted({s.target for s in case.steps} - known)
         if unknown:
             raise ValueError(f"{case.id} uses controls that are not on the screen: {unknown}")
+        for step in case.steps:
+            if step.action == "fill" and (customer_form or "{{" in step.value):
+                _validate_customer_value(case, fields.get(step.target), step.value, tokens)
+        for key, value in case.test_data.items():
+            if value and (customer_form or "{{" in value):
+                _validate_customer_value(case, _customer_field(key), value, tokens)
+        if (
+            customer_form
+            and case.id == "TC-06"
+            and any(step.action == "restart" for step in case.steps)
+            and not any(c.type == "record_in_list" and c.equals == "{{tc01_name}}" for c in case.checks)
+        ):
+            raise ValueError("TC-06 must verify {{tc01_name}} in the customer list")
     validate_suite(result.cases)
     return result
 
@@ -314,15 +381,15 @@ def draft_cases(
             type="Positive",
             priority="High",
             preconditions=["Test database is initialized"],
-            test_data={"Name": "Test Customer 001", "Phone": "5550101"},
+            test_data={"Name": "{{tc01_name}}", "Phone": "{{tc01_phone}}"},
             steps=[
-                Step(action="fill", target=name_id, value="Test Customer 001"),
-                Step(action="fill", target=phone_id, value="5550101"),
+                Step(action="fill", target=name_id, value="{{tc01_name}}"),
+                Step(action="fill", target=phone_id, value="{{tc01_phone}}"),
                 Step(action="click", target=save_id),
             ],
             checks=[
                 Check(type="visible_text", target="StatusText", equals="Saved"),
-                Check(type="record_in_list", target="CustomerGrid", equals="Test Customer 001"),
+                Check(type="record_in_list", target="CustomerGrid", equals="{{tc01_name}}"),
             ],
             expected="saved, and shown in the list",
         ),
@@ -335,13 +402,15 @@ def draft_cases(
             type="Negative",
             priority="High",
             preconditions=["Customer form is open"],
-            test_data={"Name": "", "Phone": "5550102"},
+            test_data={"Name": "", "Phone": "{{tc02_phone}}"},
             steps=[
-                Step(action="fill", target=phone_id, value="5550102"),
+                Step(action="clear", target=name_id),
+                Step(action="fill", target=phone_id, value="{{tc02_phone}}"),
                 Step(action="click", target=save_id),
             ],
             checks=[
                 Check(type="visible_text", target="StatusText", equals="Name is required"),
+                Check(type="record_not_in_list", target="CustomerGrid", equals="{{tc02_phone}}"),
             ],
             expected="Required message, nothing saved",
         ),
@@ -354,14 +423,15 @@ def draft_cases(
             type="Negative",
             priority="Medium",
             preconditions=["Customer form is open"],
-            test_data={"Name": "Test Customer 003", "Phone": "ABCDEF"},
+            test_data={"Name": "{{tc03_name}}", "Phone": "ABCDEF"},
             steps=[
-                Step(action="fill", target=name_id, value="Test Customer 003"),
+                Step(action="fill", target=name_id, value="{{tc03_name}}"),
                 Step(action="fill", target=phone_id, value="ABCDEF"),
                 Step(action="click", target=save_id),
             ],
             checks=[
                 Check(type="visible_text", target="StatusText", equals="Invalid phone number"),
+                Check(type="record_not_in_list", target="CustomerGrid", equals="{{tc03_name}}"),
             ],
             expected="Validation message for phone number",
         ),
@@ -373,15 +443,16 @@ def draft_cases(
             engine=engine,
             type="Duplicate",
             priority="High",
-            preconditions=["Customer with phone 5550101 already exists"],
-            test_data={"Name": "Test Customer 004", "Phone": "5550101"},
+            preconditions=["Customer with phone {{tc01_phone}} already exists"],
+            test_data={"Name": "{{tc04_name}}", "Phone": "{{tc01_phone}}"},
             steps=[
-                Step(action="fill", target=name_id, value="Test Customer 004"),
-                Step(action="fill", target=phone_id, value="5550101"),
+                Step(action="fill", target=name_id, value="{{tc04_name}}"),
+                Step(action="fill", target=phone_id, value="{{tc01_phone}}"),
                 Step(action="click", target=save_id),
             ],
             checks=[
                 Check(type="visible_text", target="StatusText", equals="Duplicate phone number"),
+                Check(type="record_not_in_list", target="CustomerGrid", equals="{{tc04_name}}"),
             ],
             expected=dup_expected,
         ),
@@ -394,13 +465,15 @@ def draft_cases(
             type="Navigation",
             priority="Medium",
             preconditions=["Customer form is open"],
-            test_data={"Name": "Unsaved Customer", "Phone": "5550105"},
+            test_data={"Name": "{{tc05_name}}", "Phone": "{{tc05_phone}}"},
             steps=[
-                Step(action="fill", target=name_id, value="Unsaved Customer"),
+                Step(action="fill", target=name_id, value="{{tc05_name}}"),
+                Step(action="fill", target=phone_id, value="{{tc05_phone}}"),
                 Step(action="click", target=cancel_id),
             ],
             checks=[
                 Check(type="page_open", target="MainWindow", equals="Customer List"),
+                Check(type="record_not_in_list", target="CustomerGrid", equals="{{tc05_name}}"),
             ],
             expected="Nothing saved and form closes",
         ),
@@ -412,19 +485,19 @@ def draft_cases(
             engine=engine,
             type="Persistence",
             priority="High",
-            preconditions=["Test Customer 001 was saved"],
-            test_data={"Name": "Test Customer 001"},
+            preconditions=["{{tc01_name}} was saved"],
+            test_data={"Name": "{{tc01_name}}"},
             steps=[
                 Step(action="restart", target="MainWindow"),
             ],
             checks=[
-                Check(type="record_in_list", target="CustomerGrid", equals="Test Customer 001"),
+                Check(type="record_in_list", target="CustomerGrid", equals="{{tc01_name}}"),
             ],
             expected="Customer still listed after restart",
         ),
     ]
-    if app == "web" or engine in ("playwright", "selenium"):
-        # Browsers need CSS selectors, not WPF AutomationIds.
+    if app in ("web", "tauri") or engine in ("playwright", "selenium"):
+        # Web and Tauri WebView need CSS selectors, not WPF AutomationIds.
         for case in cases:
             for check in case.checks:
                 if check.type != "page_open":
@@ -464,7 +537,7 @@ def explain_failure(
         else ("gemini" if provider == "auto" and providers["gemini"] else ("claude" if provider == "auto" and providers["claude"] else None))
     )
     if chosen in ("gemini", "claude") and providers.get(chosen):
-        try:
+        with contextlib.suppress(Exception):
             text = (
                 call_gemini(EXPLAIN_FAILURE_PROMPT, user_prompt)
                 if chosen == "gemini"
@@ -478,8 +551,6 @@ def explain_failure(
                 "possible_cause": text.strip(),
                 "question": "Is this an app bug, expected behaviour, or a wrong test?",
             }
-        except Exception:  # noqa: BLE001
-            pass
 
     evidence_parts: list[str] = []
     if result.api_calls:

@@ -45,6 +45,10 @@ Open the [QA UI](http://127.0.0.1:8000/). Start a new Web run with the Playwrigh
 
 For the Windows WPF flow, build the [FlaUI runner](runners/wpf/README.md), set `QA_WPF_RUNNER` to the runner executable and supply the ERP executable as the run target or in `QA_WPF_APP`. Configure the ERP itself to use a test database before running.
 
+For a negative-case regression, start the demo with `python validation/demo_erp/app.py --silent-save --save-delay 1`. TC-02 through TC-05 should fail even though the screen shows the expected messages. Each execution stores its report and screenshots in `runs/erp/<session_id>/<run_id>/`.
+
+For web and Tauri absence checks, the test app must expose `data-op-state="idle"` on the body before the click. Increment `data-op-seq` after the operation finishes and return to idle. Without a sequence, the runner must observe `busy` followed by `idle`. Set `data-loaded="true"` on the list only after rendering fresh rows. Missing evidence produces `BLOCKED`. See the [WPF runner](runners/wpf/README.md) for the desktop equivalent.
+
 ## Run the local benchmark
 
 ```sh
